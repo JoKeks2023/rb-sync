@@ -1,6 +1,5 @@
 import Foundation
-
-if Bundle.main.bundleURL.pathExtension == "app" { Desktop.start() }
+import RBSyncCore
 
 let args = Array(CommandLine.arguments.dropFirst())
 let env = ProcessInfo.processInfo.environment

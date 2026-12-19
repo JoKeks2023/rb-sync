@@ -2,17 +2,17 @@ import Foundation
 import CryptoKit
 import AppKit
 
-let fm = FileManager.default
-struct Failure: Error {
-    let message: String
-    let code: Int32
+public let fm = FileManager.default
+public struct Failure: Error {
+    public let message: String
+    public let code: Int32
     init(_ message: String, _ code: Int32 = 1) {
         self.message = message
         self.code = code
     }
 }
 extension URL {
-    func child(_ name: String) -> URL { appendingPathComponent(name) }
+    public func child(_ name: String) -> URL { appendingPathComponent(name) }
     func make() throws { try fm.createDirectory(at: self, withIntermediateDirectories: false) }
     func save<T: Encodable>(_ value: T) throws {
         try JSONEncoder().encode(value).write(to: self, options: .atomic)
@@ -51,12 +51,12 @@ struct State: Codable {
     var base: UUID?
     var files: Tree?
 }
-func isDJProcess(_ name: String) -> Bool {
+public func isDJProcess(_ name: String) -> Bool {
     let lower = name.lowercased()
     return lower.contains("rekordbox") || lower.contains("traktor")
 }
 
-func idle() throws {
+public func idle() throws {
     let ps = Process(), pipe = Pipe()
     ps.executableURL = URL(fileURLWithPath: "/bin/ps")
     ps.arguments = ["-axo", "comm="]
@@ -74,15 +74,16 @@ func idle() throws {
     }
 }
 
-struct AutoPublish {
-    var due: Date?
-    var lastNight: Date?
+public struct AutoPublish {
+    public init(lastNight: Date? = nil) { self.lastNight = lastNight }
+    public var due: Date?
+    public var lastNight: Date?
 
-    mutating func closed(at now: Date) {
+    public mutating func closed(at now: Date) {
         due = now.addingTimeInterval(15)
     }
 
-    mutating func take(at now: Date, available: Bool, calendar: Calendar = .current) -> Bool {
+    public mutating func take(at now: Date, available: Bool, calendar: Calendar = .current) -> Bool {
         guard available else { return false }
         let hour = calendar.component(.hour, from: now)
         let nightly = (3..<6).contains(hour) && !(lastNight.map { calendar.isDate($0, inSameDayAs: now) } ?? false)
@@ -93,13 +94,27 @@ struct AutoPublish {
     }
 }
 
-struct Sync {
+public struct Sync {
     let repo, local, state: URL
     var media: [URL] = []
     var traktor3: URL? = nil
     var traktor4: URL? = nil
     var report: (String) -> Void = { print($0) }
-    var check: () throws -> Void = idle
+    public var check: () throws -> Void = idle
+
+    public init(repo: URL, local: URL, state: URL, media: [URL] = [],
+                traktor3: URL? = nil, traktor4: URL? = nil,
+                report: @escaping (String) -> Void = { print($0) },
+                check: @escaping () throws -> Void = idle) {
+        self.repo = repo
+        self.local = local
+        self.state = state
+        self.media = media
+        self.traktor3 = traktor3
+        self.traktor4 = traktor4
+        self.report = report
+        self.check = check
+    }
 
     func scan(_ root: URL) throws -> Tree {
         var tree = Tree()
@@ -130,7 +145,7 @@ struct Sync {
         return tree
     }
 
-    func execute(_ args: [String]) throws {
+    public func execute(_ args: [String]) throws {
         let names = media.map { $0.lastPathComponent }.sorted()
         guard Set(names.map { $0.lowercased() }).count == names.count else { throw Failure("Use unique media folder names") }
         let profiles = [traktor3, traktor4].compactMap { $0 }

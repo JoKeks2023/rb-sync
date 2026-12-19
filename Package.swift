@@ -1,8 +1,10 @@
 // swift-tools-version: 5.7
 import PackageDescription
+
 let package = Package(name: "RBSync", platforms: [.macOS(.v12)], products: [
-    .executable(name: "rb-sync", targets: ["RBSync"])
+    .executable(name: "rb-sync", targets: ["RBSyncCLI"])
 ], targets: [
-    .executableTarget(name: "RBSync", path: "Sources"),
-    .testTarget(name: "SyncTests", dependencies: ["RBSync"], path: "Tests")
+    .target(name: "RBSyncCore", path: "Sources/Core"),
+    .executableTarget(name: "RBSyncCLI", dependencies: ["RBSyncCore"], path: "Sources/CLI"),
+    .testTarget(name: "RBSyncTests", dependencies: ["RBSyncCore"], path: "Tests")
 ])

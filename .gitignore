@@ -3,3 +3,5 @@
 .swiftpm/
 *.profraw
 /Dock Apps/
+xcuserdata/
+*.xcuserstate

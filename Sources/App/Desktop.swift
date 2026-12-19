@@ -1,58 +1,13 @@
+import RBSyncCore
 import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
-
-enum DockTarget: String, CaseIterable {
-    case rb, t3, t4
-    var title: String {
-        switch self {
-        case .rb: return "rekordbox"
-        case .t3: return "Traktor Pro 3"
-        case .t4: return "Traktor Pro 4"
-        }
-    }
-    var launcher: String { "RB Sync – " + rawValue.uppercased() + ".app" }
-    var identifier: String { "org.rbsync.launcher." + rawValue }
-
-    static func request(_ file: URL, beside desktop: URL) -> DockTarget? {
-        allCases.first { target in
-            let expected = desktop.deletingLastPathComponent().child(target.launcher)
-                .child("Contents/Resources/Launch.rbsync")
-            return file.isFileURL && file.standardizedFileURL.path == expected.standardizedFileURL.path
-        }
-    }
-
-    func forward() {
-        let bundle = Bundle.main.bundleURL
-        let desktop = bundle.deletingLastPathComponent().child("RB Sync.app")
-        let file = bundle.child("Contents/Resources/Launch.rbsync")
-        guard Bundle(url: desktop)?.bundleIdentifier == "org.rbsync.desktop",
-              Self.request(file, beside: desktop) == self else {
-            showError("Keep the launcher beside RB Sync.app and retain both original names.")
-            return
-        }
-        NSWorkspace.shared.open([file], withApplicationAt: desktop, configuration: .init()) { _, error in
-            DispatchQueue.main.async {
-                if let error = error { showError(error.localizedDescription) }
-                else { NSApp.terminate(nil) }
-            }
-        }
-    }
-
-    private func showError(_ reason: String) {
-        let alert = NSAlert()
-        alert.messageText = "Could not open RB Sync"
-        alert.informativeText = reason
-        alert.runModal()
-        NSApp.terminate(nil)
-    }
-}
 
 final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     static let shared = Desktop()
     static func start() -> Never {
         let app = NSApplication.shared
-        app.setActivationPolicy(Bundle.main.bundleIdentifier == "org.rbsync.desktop" ? .regular : .accessory)
+        app.setActivationPolicy(.regular)
         app.delegate = shared
         app.run()
         exit(0)
@@ -81,10 +36,6 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     var ready: Bool { !busy && !repo.isEmpty }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if let launcher = DockTarget.allCases.first(where: { $0.identifier == Bundle.main.bundleIdentifier }) {
-            launcher.forward()
-            return
-        }
         window = NSWindow(contentViewController: NSHostingController(rootView: Dashboard(model: self)))
         window.title = "RB Sync"
         window.isReleasedWhenClosed = false

@@ -1,5 +1,5 @@
 import XCTest
-@testable import RBSync
+@testable import RBSyncCore
 
 final class SyncTests: XCTestCase {
     func testExchange() throws {
