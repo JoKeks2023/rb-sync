@@ -49,11 +49,23 @@ Choose the active [Native Instruments Root Directory](https://support.native-ins
 
 Already using RB Sync? Update both Macs first. On the up-to-date Mac, add the profiles and click **Publish**. On the other Mac choose empty destination folders for the new profiles and click **Pull**. Preserve existing collections separately before switching. Removing a published profile or restoring a snapshot with different profiles is blocked.
 
+## Dock launchers
+
+Keep **RB Sync.app** and its three launchers together in one folder. Open RB Sync and click **Dock Apps…** to reveal them in Finder. Drag the launchers you use to the app side of the Dock.
+
+| Badge | Opens after a successful pull |
+| --- | --- |
+| Blue **RB** | rekordbox |
+| Purple **T3** | Traktor Pro 3 |
+| Orange **T4** | Traktor Pro 4 |
+
+Choose the original DJ application the first time you use each launcher. If it is already running, clicking its configured launcher brings it forward. The original Dock icons still bypass sync. Remove those shortcuts if you want to avoid accidental direct starts. The actual DJ app may show a separate Dock icon while running.
+
 ## Automatic sync
 
 After the first manual sync, enable **Auto-publish** on each Mac and leave RB Sync running in the menu bar. Mount the share before starting a session.
 
-- **Start** with **Pull & Open** in the window or waveform menu. Choose the corresponding application once. Option-click to change it. A failed pull blocks launch. Direct launches from Finder or the Dock bypass the preflight.
+- **Start** with a Dock launcher or **Pull & Open** in the window or waveform menu. Choose the corresponding application once. Option-click to change it. A failed pull blocks launch. Direct launches from Finder or the Dock bypass the preflight.
 - **Quit** the DJ application. RB Sync waits at least 15 seconds and checks that both DJ apps are closed locally. If anything changed, it publishes a complete new snapshot. Wait for publication to finish before switching Macs.
 - **Overnight**, RB Sync attempts one check between 03:00 and 06:00 local time while awake and idle. It does not wake the Mac. Errors appear in the app. Retry manually if the NAS was unavailable.
 - **After changing folders or restoring**, review the setup and re-enable automation.

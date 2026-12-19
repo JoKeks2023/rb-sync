@@ -2,11 +2,57 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
+enum DockTarget: String, CaseIterable {
+    case rb, t3, t4
+    var title: String {
+        switch self {
+        case .rb: return "rekordbox"
+        case .t3: return "Traktor Pro 3"
+        case .t4: return "Traktor Pro 4"
+        }
+    }
+    var launcher: String { "RB Sync – " + rawValue.uppercased() + ".app" }
+    var identifier: String { "org.rbsync.launcher." + rawValue }
+
+    static func request(_ file: URL, beside desktop: URL) -> DockTarget? {
+        allCases.first { target in
+            let expected = desktop.deletingLastPathComponent().child(target.launcher)
+                .child("Contents/Resources/Launch.rbsync")
+            return file.isFileURL && file.standardizedFileURL.path == expected.standardizedFileURL.path
+        }
+    }
+
+    func forward() {
+        let bundle = Bundle.main.bundleURL
+        let desktop = bundle.deletingLastPathComponent().child("RB Sync.app")
+        let file = bundle.child("Contents/Resources/Launch.rbsync")
+        guard Bundle(url: desktop)?.bundleIdentifier == "org.rbsync.desktop",
+              Self.request(file, beside: desktop) == self else {
+            showError("Keep the launcher beside RB Sync.app and retain both original names.")
+            return
+        }
+        NSWorkspace.shared.open([file], withApplicationAt: desktop, configuration: .init()) { _, error in
+            DispatchQueue.main.async {
+                if let error = error { showError(error.localizedDescription) }
+                else { NSApp.terminate(nil) }
+            }
+        }
+    }
+
+    private func showError(_ reason: String) {
+        let alert = NSAlert()
+        alert.messageText = "Could not open RB Sync"
+        alert.informativeText = reason
+        alert.runModal()
+        NSApp.terminate(nil)
+    }
+}
+
 final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     static let shared = Desktop()
     static func start() -> Never {
         let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
+        app.setActivationPolicy(Bundle.main.bundleIdentifier == "org.rbsync.desktop" ? .regular : .accessory)
         app.delegate = shared
         app.run()
         exit(0)
@@ -28,11 +74,17 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
     var schedule = AutoPublish(lastNight: UserDefaults.standard.object(forKey: "night") as? Date)
+    var pending: DockTarget?
+    var started = false
     var window: NSWindow!
     var item: NSStatusItem!
     var ready: Bool { !busy && !repo.isEmpty }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let launcher = DockTarget.allCases.first(where: { $0.identifier == Bundle.main.bundleIdentifier }) {
+            launcher.forward()
+            return
+        }
         window = NSWindow(contentViewController: NSHostingController(rootView: Dashboard(model: self)))
         window.title = "RB Sync"
         window.isReleasedWhenClosed = false
@@ -53,9 +105,25 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(terminated(_:)),
             name: NSWorkspace.didTerminateApplicationNotification, object: nil)
         Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.tick() }
-        if ready { run("status") }
+        started = true
+        if let target = pending {
+            pending = nil
+            DispatchQueue.main.async { self.launch(target.title) }
+        }
     }
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { show(); return true }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard urls.count == 1, let file = urls.first,
+              let target = DockTarget.request(file, beside: Bundle.main.bundleURL) else { return }
+        if started { launch(target.title) } else { pending = target }
+    }
+
+    func revealDockApps() {
+        let folder = Bundle.main.bundleURL.deletingLastPathComponent()
+        NSWorkspace.shared.activateFileViewerSelecting(DockTarget.allCases.map { folder.child($0.launcher) })
+
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { if started { show() }; return true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { busy ? .terminateCancel : .terminateNow }
     @objc func quit() { NSApp.terminate(nil) }
     @objc func show() {
@@ -84,8 +152,14 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     @objc func openT4() { launch("Traktor Pro 4") }
 
     func launch(_ title: String) {
+        if let url = defaults.url(forKey: "app-" + title),
+           let active = NSWorkspace.shared.runningApplications.first(where: { $0.bundleURL?.path == url.path }) {
+            active.activate(options: [.activateIgnoringOtherApps])
+            return
+        }
         show()
-        guard ready else { return }
+        guard !busy, NSApp.modalWindow == nil else { NSSound.beep(); return }
+        guard !repo.isEmpty else { message = "Choose a shared repository first."; return }
         if (title == "Traktor Pro 3" && t3.isEmpty) || (title == "Traktor Pro 4" && t4.isEmpty) {
             message = "Choose the matching Traktor root first."
             return
@@ -194,92 +268,104 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
 
 struct Dashboard: View {
     @ObservedObject var model: Desktop
+    @State private var history = false
+
     func row(_ title: String, _ path: String, _ icon: String) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: icon).foregroundColor(.accentColor).font(.title2).frame(width: 28)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).fontWeight(.medium)
-                Text(path.isEmpty ? (title.hasPrefix("Traktor") ? "Optional · Select Root Directory" : "Choose the shared NAS folder") : path)
-                    .foregroundColor(.secondary).font(.caption).lineLimit(1).truncationMode(.middle).help(path)
-            }
-            Spacer()
+        HStack(spacing: 7) {
+            Image(systemName: icon).foregroundColor(.accentColor).frame(width: 17)
+            Text(title == "Shared repository" ? "NAS" : title)
+                .fontWeight(.medium).frame(width: 90, alignment: .leading)
+            Button { model.choose(title) } label: {
+                HStack(spacing: 4) {
+                    Text(path.isEmpty ? "Choose folder…" : (path as NSString).abbreviatingWithTildeInPath)
+                        .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "folder").foregroundColor(.accentColor)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundColor(.secondary).help(path.isEmpty ? "Choose folder" : path)
             if title.hasPrefix("Traktor") && !path.isEmpty {
-                Button("Clear") {
+                Button {
                     if title == "Traktor Pro 3" { model.t3 = "" } else { model.t4 = "" }
                     model.save()
-                }
+                } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plain).help("Clear profile")
             }
-            if title != "Shared repository" && !path.isEmpty {
+            if title == "Shared repository" {
+                Button("Initialize") { model.run("init") }.disabled(!model.ready)
+            } else {
                 Button("Pull & Open") { model.launch(title) }
-                    .disabled(!model.ready)
-                    .help("Pull first, then launch. Option-click to change the application.")
+                    .disabled(path.isEmpty || !model.ready)
+                    .help("Option-click to choose another app")
             }
-            Button("Choose…") { model.choose(title) }
-        }.padding(8)
+        }.frame(height: 27)
     }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 14) {
-                Image(systemName: "waveform").font(.largeTitle).foregroundColor(.white)
-                    .frame(width: 56, height: 56).background(LinearGradient(colors: [.indigo,.blue], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .cornerRadius(14)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("DJ setup").font(.title.bold())
-                    Text("Close rekordbox and Traktor on both Macs before syncing.").foregroundColor(.secondary)
-                }
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 5) {
+                Button("Sync Now") { model.run("sync") }.buttonStyle(.borderedProminent)
+                Button("Pull") { model.run("pull") }
+                Button("Publish") { model.run("push") }
+                Button("Status") { model.run("status") }
                 Spacer()
-                Button("Sync Now") { model.run("sync") }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!model.ready)
+                Button("Dock Apps…") { model.revealDockApps() }
+                    .help("Reveal launchers in Finder. Drag them to your Dock.")
+                    .disabled(model.busy)
             }
-            GroupBox {
-                row("Shared repository", model.repo, "externaldrive.connected.to.line.below")
-                Divider()
+            Divider()
+            VStack(spacing: 0) {
+                row("Shared repository", model.repo, "externaldrive")
                 row("rekordbox", model.library, "music.note.list")
-                Divider()
                 row("Traktor Pro 3", model.t3, "record.circle")
-                Divider()
                 row("Traktor Pro 4", model.t4, "record.circle")
-            }.disabled(model.busy)
+            }
+            Divider()
             HStack {
-                Text("Shared media folders").font(.headline)
+                Picker("", selection: $history) {
+                    Text("Media (\(model.folders.count))").tag(false)
+                    Text("History").tag(true)
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 192)
+                    .onChange(of: history) { if $0 { model.run("history") } }
                 Spacer()
-                Button("Add Folder…") { model.choose("Media folder") }
-            }.disabled(model.busy)
+                if history {
+                    Button("Refresh") { model.run("history") }.disabled(!model.ready)
+                } else {
+                    Button("Add Folder…") { model.choose("Media folder") }
+                }
+            }
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    if model.folders.isEmpty { Text("Library only. Add music folders with matching names on both Macs.").foregroundColor(.secondary) }
-                    ForEach(model.folders, id: \.self) { path in
-                        HStack {
-                            Label(path, systemImage: "folder.fill").lineLimit(1).truncationMode(.middle)
-                            Spacer()
-                            Button { model.folders.removeAll { $0 == path }; model.save() } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).help("Remove from setup")
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    if history {
+                        ForEach(model.history, id: \.self) { line in
+                            HStack {
+                                Text(String(line.prefix(8))).font(.caption.monospaced()).help(line)
+                                Text(String(line.dropFirst(36))).foregroundColor(.secondary)
+                                Spacer()
+                                Button("Restore…") { model.run("restore", id: String(line.prefix(36))) }
+                            }
                         }
-                    }
-                    ForEach(model.history, id: \.self) { line in
-                        HStack {
-                            Text(line).font(.caption.monospaced())
-                            Spacer()
-                            Button("Restore…") { model.run("restore", id: String(line.prefix(36))) }
+                    } else {
+                        if model.folders.isEmpty { Text("No shared media folders").foregroundColor(.secondary) }
+                        ForEach(model.folders, id: \.self) { path in
+                            HStack {
+                                Label(path, systemImage: "folder").lineLimit(1).truncationMode(.middle).help(path)
+                                Spacer()
+                                Button { model.folders.removeAll { $0 == path }; model.save() } label: {
+                                    Image(systemName: "minus.circle")
+                                }.buttonStyle(.plain).help("Remove from setup")
+                            }
                         }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }.disabled(model.busy)
-            Toggle("Auto-publish after quitting DJ apps and nightly at 03:00", isOn: $model.automatic)
-                .disabled(!model.ready)
-                .help("Keep RB Sync running. Checks this Mac only. Requires a previous manual sync.")
+            }
+            Toggle("Auto-publish on quit and at 03:00", isOn: $model.automatic).disabled(!model.ready)
             Divider()
-            HStack {
+            HStack(spacing: 6) {
                 if model.busy { ProgressView().controlSize(.small) }
                 else { Image(systemName: model.failed ? "exclamationmark.triangle.fill" : "info.circle").foregroundColor(model.failed ? .orange : .secondary) }
-                Text(model.message).font(.callout).textSelection(.enabled)
-            }
-            HStack {
-                Button("Initialize…") { model.run("init") }
-                Button("Status") { model.run("status") }
-                Button("History") { model.run("history") }
-                Spacer()
-                Button("Pull") { model.run("pull") }
-                Button("Publish") { model.run("push") }
-            }.disabled(!model.ready)
-        }.padding(26).frame(minWidth: 650, idealWidth: 710, minHeight: 660, idealHeight: 700)
+                Text(model.message).font(.caption).lineLimit(2).textSelection(.enabled).help(model.message)
+            }.frame(height: 30, alignment: .leading)
+        }
+        .onChange(of: model.history.isEmpty) { if $0 && !model.busy { history = false } }
+        .disabled(model.busy).controlSize(.small).font(.system(size: 12))
+        .padding(12).frame(minWidth: 475, idealWidth: 520, minHeight: 355, idealHeight: 385)
     }
 }

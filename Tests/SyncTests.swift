@@ -155,3 +155,17 @@ extension SyncTests {
         XCTAssertEqual(try Data(contentsOf: y), Data([2]))
     }
 }
+
+extension SyncTests {
+    func testDockRequests() {
+        let directory = fm.temporaryDirectory
+        let desktop = directory.child("RB Sync.app")
+        for target in DockTarget.allCases {
+            let file = directory.child(target.launcher).child("Contents/Resources/Launch.rbsync")
+            XCTAssertEqual(DockTarget.request(file, beside: desktop), target)
+            XCTAssertNil(DockTarget.request(file, beside: directory.child("Elsewhere/RB Sync.app")))
+            XCTAssertFalse(isDJProcess(target.launcher))
+        }
+        XCTAssertNil(DockTarget.request(directory.child("Launch.rbsync"), beside: desktop))
+    }
+}
