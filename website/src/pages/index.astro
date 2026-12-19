@@ -1,47 +1,97 @@
 ---
 import '@fontsource-variable/geist/index.css'
 import '../style.css'
-import SyncDemo from '../SyncDemo'
+
+const repo = 'https://github.com/JoKeks2023/rb-sync'
+const docs = repo + '/blob/main/'
 ---
 <!doctype html>
 <html lang="de">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RB Sync – Eine DJ-Library auf zwei Macs</title>
-<meta name="description" content="Übertrage rekordbox, Traktor Pro und deine Musikordner über dein NAS vom Studio-Mac auf den Gig-Mac.">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RB Sync für macOS – Installation und Einrichtung</title>
+    <meta name="description" content="DJ-Bibliotheken und Musikordner über ein NAS zwischen zwei Macs übertragen. Kurzanleitung für rekordbox und Traktor Pro 3 und 4." />
+  </head>
+  <body>
+    <main>
+      <header class="flex items-center justify-between">
+        <h1 class="flex items-center gap-3">
+          <svg width="30" height="28" viewBox="0 0 30 28" aria-hidden="true">
+            <path d="M2 12v4m5-9v14M12 3v22m5-16v10m5-13v16m5-10v4" stroke="#ff7847" stroke-width="2.6" stroke-linecap="round"/>
+          </svg>
+          RB Sync
+        </h1>
+        <a href={repo}>GitHub ↗</a>
+      </header>
+      <p class="intro">RB Sync überträgt deine rekordbox- oder Traktor-Bibliothek zusammen mit den Musikordnern über ein NAS zwischen zwei Macs.</p>
+      <ul class="flex flex-wrap gap-x-5 gap-y-1">
+        <li>macOS 12+</li>
+        <li>rekordbox</li>
+        <li>Traktor Pro 3 &amp; 4</li>
+        <li class="status">Experimentell</li>
+      </ul>
 
-<script src="../wave.js"></script>
-</head>
-<body id="top">
-<header>
-  <a class="brand" href="#top"><svg viewBox="0 0 28 24" aria-hidden="true"><path d="M2 10v4m5-9v14M12 2v20m5-15v10m5-13v16m5-10v4"/></svg>RB Sync</a>
-  <nav class="hidden md:flex"><a href="#demo">So funktioniert’s</a><a href="#setup">Installation</a><a href="#faq">FAQ</a></nav>
-  <a class="github" href="https://github.com/JoKeks2023/rb-sync">GitHub ↗</a>
-</header>
-<main>
-<section class="hero">
-  <canvas aria-hidden="true"></canvas>
-  <span class="badge">macOS 12+ <span>·</span> Experimentell</span>
-  <h1>Zwei Macs.<br><span>Eine Library.</span></h1>
-  <p>Synchronisiere deine DJ-Library und Musikordner über dein NAS. Für rekordbox und Traktor Pro 3 &amp; 4.</p>
-  <div class="actions"><a class="primary" href="#setup">Zur Installation <span>→</span></a><a href="#demo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4l13 8-13 8Z"/></svg>Demo ansehen</a></div>
-</section>
-<SyncDemo client:load />
-<section id="setup">
-  <small>Installation</small><h2>Die ersten Schritte</h2>
-  <ol>
-    <li><strong>App bauen</strong><p>Baue RB Sync in Xcode für deinen Mac. Kopiere die App und die drei Dock-Launcher gemeinsam in einen Ordner unter Programme. Die lokalen Builds sind nicht notarisiert.</p><a href="https://github.com/JoKeks2023/rb-sync/blob/main/INSTALLATION.md">Zur Bauanleitung auf GitHub ↗</a></li>
-    <li><strong>NAS verbinden</strong><p>Binde die Freigabe auf beiden Macs im Finder ein. Wähle auf dem Studio-Mac einen leeren Ordner und klicke auf „Initialize“. Wähle auf dem Gig-Mac denselben Ordner aus.</p></li>
-    <li><strong>Erstes Set übertragen</strong><p>Teste mit Kopien und einem separaten Backup. Schließe beide DJ-Apps auf beiden Macs. Wähle Library und Musikordner, klicke im Studio auf „Publish“ und warte auf die Snapshot-ID. Lade die Version auf dem Gig-Mac mit „Pull“ in leere Zielordner und teste die Wiedergabe.</p></li>
-  </ol>
-</section>
-<section id="faq">
-  <small>FAQ</small><h2>Häufige Fragen</h2>
-  <details><summary>Müssen beide Macs gleichzeitig laufen?</summary><p>Nein. Sobald „Publish“ abgeschlossen ist, liegt die Version auf dem NAS. Du kannst den Studio-Mac ausschalten.</p></details>
-  <details><summary>Kann ich auf beiden Macs parallel arbeiten?</summary><p>Bearbeite die Library immer nur auf einem Mac. RB Sync überträgt vollständige Versionen und führt parallele Änderungen nicht zusammen.</p></details>
-  <details><summary>Wie bleiben meine Tracks verknüpft?</summary><p>Verwende auf beiden Macs identische absolute Musikpfade wie /Volumes/DJ/Tracks. RB Sync schreibt die Pfade in der DJ-Datenbank nicht um.</p></details>
-</section>
-</main>
-<footer><a href="https://jorisconrad.com">Joris Conrad ↗</a><a href="#top">Nach oben ↑</a></footer>
-</body></html>
+      <section>
+        <h2>Installation</h2>
+        <p>Du brauchst Xcode, um die App selbst zu bauen. Lade den <a href={repo + '/archive/refs/heads/main.zip'}>Quellcode als ZIP</a> herunter oder klone das Projekt im Terminal.</p>
+        <div class="command flex items-center justify-between gap-2">
+          <code>git clone {repo}.git</code>
+          <button type="button" aria-label="Git-Befehl kopieren" title="Befehl kopieren">
+            <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <rect x="7" y="7" width="11" height="11" rx="2"/>
+              <path d="M13 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h1"/>
+            </svg>
+          </button>
+          <span role="status"></span>
+        </div>
+        <p>Öffne das Projekt in Xcode und baue die App mit <kbd>⌘B</kbd>. Kopiere RB Sync und die drei Dock-Launcher gemeinsam in einen Ordner unter „Programme“.</p>
+        <a class="guide" href={docs + 'INSTALLATION.md'}>Vollständige Bauanleitung ↗</a>
+      </section>
+
+      <section>
+        <h2>Erste Übertragung</h2>
+        <p>Teste zuerst mit Kopien und behalte ein separates Backup. Schließe rekordbox und Traktor auf beiden Macs, bevor du synchronisierst.</p>
+        <dl>
+          <dt>NAS</dt>
+          <dd>Binde die Freigabe auf beiden Macs im Finder ein. Wähle in RB Sync auf dem ersten Mac einen leeren NAS-Ordner und klicke einmal auf <strong>Initialize</strong>.</dd>
+          <dt>Erster Mac</dt>
+          <dd>Wähle die Bibliothek und die Musikordner. Klicke auf <strong>Publish</strong> und warte, bis die Snapshot-ID erscheint. Danach kannst du diesen Mac ausschalten.</dd>
+          <dt>Zweiter Mac</dt>
+          <dd>Wähle denselben NAS-Ordner und leere lokale Zielordner. Klicke auf <strong>Pull</strong> und teste anschließend die Wiedergabe.</dd>
+        </dl>
+        <details>
+          <summary>Was muss ich bei den Musikpfaden beachten?</summary>
+          <p>Nutze auf beiden Macs dieselben absoluten Pfade, etwa <code>/Volumes/DJ/Tracks</code>. RB Sync passt Verweise in der DJ-Datenbank nicht an.</p>
+        </details>
+        <details>
+          <summary>Kann ich beide Bibliotheken gleichzeitig bearbeiten?</summary>
+          <p>Arbeite jeweils auf einem Mac. Übertrage deine Änderungen mit Publish und Pull, bevor du wechselst. RB Sync führt parallele Änderungen nicht zusammen.</p>
+        </details>
+      </section>
+    </main>
+    <footer class="flex flex-wrap gap-5">
+      <a href="https://jorisconrad.com">Joris Conrad</a>
+      <a class="ml-auto" href={docs + 'USAGE.md'}>CLI</a>
+      <a href={repo + '/issues'}>Issues</a>
+      <a href={docs + 'LICENSE'}>MIT-Lizenz</a>
+    </footer>
+    <script>
+      const button = document.querySelector('button')!
+      const command = document.querySelector('.command code')!
+      const feedback = document.querySelector('[role=status]')!
+      let timer: number
+      button.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(command.textContent || '')
+          feedback.textContent = 'Kopiert'
+        } catch {
+          window.getSelection()?.selectAllChildren(command)
+          feedback.textContent = 'Zum Kopieren ⌘C drücken'
+        }
+        clearTimeout(timer)
+        timer = window.setTimeout(() => feedback.textContent = '', 2500)
+      })
+    </script>
+  </body>
+</html>
