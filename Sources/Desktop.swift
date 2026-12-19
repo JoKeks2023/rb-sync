@@ -1,0 +1,185 @@
+import SwiftUI
+import AppKit
+
+final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
+    static let shared = Desktop()
+    static func start() -> Never {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        app.delegate = shared
+        app.run()
+        exit(0)
+    }
+    let defaults = UserDefaults.standard
+    @Published var repo = UserDefaults.standard.string(forKey: "repo") ?? ""
+    @Published var library = UserDefaults.standard.string(forKey: "library") ?? fm.homeDirectoryForCurrentUser.child("Library/Pioneer/rekordbox").path
+    @Published var folders = UserDefaults.standard.stringArray(forKey: "media") ?? []
+    @Published var busy = false
+    @Published var message = "Choose a shared folder to get started."
+    @Published var failed = false
+    @Published var history = [String]()
+    var window: NSWindow!
+    var item: NSStatusItem!
+    var ready: Bool { !busy && !repo.isEmpty }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        window = NSWindow(contentViewController: NSHostingController(rootView: Dashboard(model: self)))
+        window.title = "RB Sync"
+        window.isReleasedWhenClosed = false
+        window.center()
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.image = NSImage(systemSymbolName: "waveform.circle", accessibilityDescription: "RB Sync")
+        let menu = NSMenu()
+        for (title, action) in [("Open RB Sync", #selector(show)), ("Sync Now", #selector(syncNow)), ("Quit RB Sync", #selector(quit))] {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        item.menu = menu
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        main.addItem(appItem)
+        appItem.submenu = menu.copy() as? NSMenu
+        NSApp.mainMenu = main
+        show()
+        if ready { run("status") }
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { show(); return true }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { busy ? .terminateCancel : .terminateNow }
+    @objc func quit() { NSApp.terminate(nil) }
+    @objc func show() {
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    @objc func syncNow() { show(); if ready { run("sync") } }
+    func save() {
+        defaults.set(repo, forKey: "repo")
+        defaults.set(library, forKey: "library")
+        defaults.set(folders, forKey: "media")
+        history = []
+        message = "Setup changed. Check both Macs before syncing."
+        failed = false
+    }
+    func choose(_ kind: String) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = "Choose"
+        panel.message = kind
+        guard panel.runModal() == .OK, let path = panel.url?.path else { return }
+        if kind == "Shared repository" { repo = path }
+        else if kind == "Local library" { library = path }
+        else if !folders.contains(path) { folders.append(path) }
+        save()
+    }
+    func run(_ command: String, id: String? = nil) {
+        guard ready else { return }
+        if let id = id {
+            let alert = NSAlert()
+            alert.messageText = "Restore the library and all media?"
+            alert.informativeText = "Replace local folders with snapshot " + id + ". Previous folders will remain beside them as backups."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Restore")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        busy = true
+        failed = false
+        message = "Checking setup…"
+        history = []
+        let engine = Sync(repo: URL(fileURLWithPath: repo), local: URL(fileURLWithPath: library),
+                          state: fm.homeDirectoryForCurrentUser.child("Library/Application Support/RBSync"),
+                          media: folders.map { URL(fileURLWithPath: $0) }, report: { line in
+            DispatchQueue.main.async {
+                if command == "history" { self.history.append(line) }
+                else { self.message = line }
+            }
+        })
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try engine.execute([command] + (id.map { [$0] } ?? []))
+                DispatchQueue.main.async {
+                    if command == "history" { self.message = "Snapshots: " + String(self.history.count) }
+                    self.busy = false
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.message = (error as? Failure)?.message ?? error.localizedDescription
+                    self.failed = true
+                    self.busy = false
+                }
+            }
+        }
+    }
+}
+
+struct Dashboard: View {
+    @ObservedObject var model: Desktop
+    func row(_ title: String, _ path: String, _ icon: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon).foregroundColor(.accentColor).font(.title2).frame(width: 28)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).fontWeight(.medium)
+                Text(path.isEmpty ? "Select an empty folder on your NAS" : path)
+                    .foregroundColor(.secondary).font(.caption).lineLimit(1).truncationMode(.middle).help(path)
+            }
+            Spacer()
+            Button("Choose…") { model.choose(title) }
+        }.padding(8)
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 14) {
+                Image(systemName: "waveform").font(.largeTitle).foregroundColor(.white)
+                    .frame(width: 56, height: 56).background(LinearGradient(colors: [.indigo,.blue], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .cornerRadius(14)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("DJ setup").font(.title.bold())
+                    Text("Keep rekordbox closed on both Macs during sync.").foregroundColor(.secondary)
+                }
+                Spacer()
+                Button("Sync Now") { model.run("sync") }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!model.ready)
+            }
+            GroupBox {
+                row("Shared repository", model.repo, "externaldrive.connected.to.line.below")
+                Divider()
+                row("Local library", model.library, "music.note.list")
+            }.disabled(model.busy)
+            HStack {
+                Text("Media folders").font(.headline)
+                Spacer()
+                Button("Add Folder…") { model.choose("Media folder") }
+            }.disabled(model.busy)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if model.folders.isEmpty { Text("Library only. Add music folders with matching names on both Macs.").foregroundColor(.secondary) }
+                    ForEach(model.folders, id: \.self) { path in
+                        HStack {
+                            Label(path, systemImage: "folder.fill").lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Button { model.folders.removeAll { $0 == path }; model.save() } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).help("Remove from setup")
+                        }
+                    }
+                    ForEach(model.history, id: \.self) { line in
+                        HStack {
+                            Text(line).font(.caption.monospaced())
+                            Spacer()
+                            Button("Restore…") { model.run("restore", id: String(line.prefix(36))) }
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.disabled(model.busy)
+            Divider()
+            HStack {
+                if model.busy { ProgressView().controlSize(.small) }
+                else { Image(systemName: model.failed ? "exclamationmark.triangle.fill" : "info.circle").foregroundColor(model.failed ? .orange : .secondary) }
+                Text(model.message).font(.callout).textSelection(.enabled)
+            }
+            HStack {
+                Button("Initialize…") { model.run("init") }
+                Button("Status") { model.run("status") }
+                Button("History") { model.run("history") }
+                Spacer()
+                Button("Pull") { model.run("pull") }
+                Button("Publish") { model.run("push") }
+            }.disabled(!model.ready)
+        }.padding(26).frame(minWidth: 650, idealWidth: 710, minHeight: 520, idealHeight: 550)
+    }
+}

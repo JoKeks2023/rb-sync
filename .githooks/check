@@ -1,0 +1,34 @@
+#!/bin/bash
+set -eu
+pattern='/[U]sers/[^/ ]+|[[:alnum:]_.+-]+@[[:alnum:]_.-]+[.][[:alpha:]]+|[B]EGIN .*PRIVATE KEY|gh[pousr]_[[:alnum:]]+|AKIA[A-Z0-9]{16}|s[m]b://[^ ]+'
+scan() {
+    if git grep -Il "$@" -- .; then
+        echo "Possible private information. Review listed paths." >&2
+        exit 1
+    else
+        test "$?" = 1 || exit 1
+    fi
+}
+case "${0##*/}" in
+pre-push)
+    while read -r ref tip remote old; do
+        [[ "$tip" =~ ^0+$ ]] && continue
+        range=$tip
+        [[ "$old" =~ ^0+$ ]] || range="$old..$tip"
+        commits=$(git rev-list "$range")
+        for commit in $commits; do
+            scan -E -e "$pattern" "$commit"
+            git show -s --format='%an %cn %B' "$commit" | grep -Eq "$pattern" && exit 1
+            for email in $(git show -s --format='%ae %ce' "$commit"); do
+                [[ "$email" == *@users.noreply.github.com ]] || exit 1
+            done
+        done
+    done ;;
+check) scan --no-index --exclude-standard -E -e "$pattern" ;;
+*) scan --cached -E -e "$pattern"
+   for role in AUTHOR COMMITTER; do
+       identity=$(git var GIT_${role}_IDENT)
+       [[ "$identity" == *'@users.noreply.github.com>'* ]] || { echo "Use a GitHub noreply identity"; exit 1; }
+   done ;;
+esac
+exit 0
