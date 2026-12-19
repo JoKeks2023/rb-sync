@@ -42,6 +42,7 @@ struct Snapshot: Codable {
     let parent: UUID?
     let created: Date
     let media: [String]?
+    let traktor: [String]?
     let files: Tree
 }
 struct State: Codable {
@@ -50,6 +51,11 @@ struct State: Codable {
     var base: UUID?
     var files: Tree?
 }
+func isDJProcess(_ name: String) -> Bool {
+    let lower = name.lowercased()
+    return lower.contains("rekordbox") || lower.contains("traktor")
+}
+
 func idle() throws {
     let ps = Process(), pipe = Pipe()
     ps.executableURL = URL(fileURLWithPath: "/bin/ps")
@@ -60,17 +66,19 @@ func idle() throws {
     ps.waitUntilExit()
     let running = NSWorkspace.shared.runningApplications.contains {
         [$0.bundleIdentifier, $0.localizedName, $0.executableURL?.path].compactMap { $0 }
-            .contains { $0.lowercased().contains("rekordbox") }
+            .contains(where: isDJProcess)
     }
     guard ps.terminationStatus == 0, !names.isEmpty, !running,
-          !names.lowercased().contains("rekordbox") else {
-        throw Failure("Cannot confirm rekordbox is closed. Quit it and retry.", 3)
+          !isDJProcess(names) else {
+        throw Failure("Cannot confirm rekordbox and Traktor are closed. Quit both and retry.", 3)
     }
 }
 
 struct Sync {
     let repo, local, state: URL
     var media: [URL] = []
+    var traktor3: URL? = nil
+    var traktor4: URL? = nil
     var report: (String) -> Void = { print($0) }
     var check: () throws -> Void = idle
 
@@ -106,8 +114,15 @@ struct Sync {
     func execute(_ args: [String]) throws {
         let names = media.map { $0.lastPathComponent }.sorted()
         guard Set(names.map { $0.lowercased() }).count == names.count else { throw Failure("Use unique media folder names") }
-        let roots = media + [local]
-        func key(_ url: URL) -> String { url == local ? "" : "media/" + url.lastPathComponent }
+        let profiles = [traktor3, traktor4].compactMap { $0 }
+        let roots = media + profiles + [local]
+        func key(_ url: URL) -> String {
+            if url == local { return "" }
+            if url == traktor3 { return "traktor3" }
+            if url == traktor4 { return "traktor4" }
+            return "media/" + url.lastPathComponent
+        }
+        let versions = profiles.map(key)
         func stored(_ dir: URL, _ url: URL) -> URL { dir.child(url == local ? "library" : key(url)) }
         func combined(_ locations: [URL]) throws -> Tree? {
             var result = Tree()
@@ -116,7 +131,7 @@ struct Sync {
             }
             return result.isEmpty ? nil : result
         }
-        let paths = ([repo, local, state] + media).map { $0.standardizedFileURL.resolvingSymlinksInPath().path.lowercased() + "/" }
+        let paths = ([repo, state] + roots).map { $0.standardizedFileURL.resolvingSymlinksInPath().path.lowercased() + "/" }
         guard !paths.contains("//") else { throw Failure("Cannot sync filesystem root") }
         for path in paths where paths.filter({ $0.hasPrefix(path) }).count != 1 {
             throw Failure("Choose separate, non-overlapping directories")
@@ -163,17 +178,35 @@ struct Sync {
         report("Base " + (device.base?.uuidString ?? "none") + " · HEAD " + (current?.uuidString ?? "empty"))
         if args == ["status"] { return }
         try check()
-        if let id = current, try (manifest(id).media ?? []) != names {
+        let published = try current.map(manifest)
+        let previous = published?.traktor ?? []
+        let adding = Set(previous).isSubset(of: versions)
+        if current != nil && previous != versions && !(args == ["push"] && adding) {
+            throw Failure("Match the published Traktor profiles (\(previous.joined(separator: ", "))). To add profiles, use Publish on the current Mac.")
+        }
+        if (published?.media ?? names) != names {
             throw Failure("Media folder names must match the published setup. Use a new repository and state to change the set.")
         }
         let original = try combined(roots)
-        let changed = original != device.files
+        // An empty destination for a newly added profile has no edits.
+        var baseline = original
+        if let prior = device.files {
+            for version in versions where prior[version] == nil && original?[version]?.hash == nil {
+                baseline?.removeValue(forKey: version)
+            }
+        }
+        let changed = baseline != device.files
         let behind = device.base != current
         let restore = args.first == "restore"
         let conflict = Failure("Conflict. Back up local changes and use restore <id> to explicitly select a snapshot.", 4)
         if args == ["push"] || (args == ["sync"] && !behind) {
             guard !behind else { throw conflict }
             guard let files = original, roots.allSatisfy({ files[key($0)] != nil }), files.contains(where: { $0.key.hasPrefix("/") && $0.value.hash != nil }) else { throw Failure("Missing or empty library") }
+            for version in versions {
+                guard files[version + "/collection.nml"]?.hash != nil else {
+                    throw Failure("Select the \(version) Root Directory containing collection.nml.")
+                }
+            }
             if !changed { report("Up to date"); return }
             if let id = current { _ = try manifest(id) }
             let id = UUID(), dir = folder(id)
@@ -198,7 +231,7 @@ struct Sync {
                 try fm.copyItem(at: stored(stage, root), to: stored(dir, root))
             }
             let metadata = dir.child("manifest.json")
-            try metadata.save(Snapshot(id: id, parent: current, created: Date(), media: names, files: files))
+            try metadata.save(Snapshot(id: id, parent: current, created: Date(), media: names, traktor: versions, files: files))
             let saved: Snapshot = try metadata.read()
             guard saved.files == files, try combined(roots.map { stored(dir, $0) }) == files else { throw Failure("Upload verification failed") }
             try check()
@@ -220,7 +253,7 @@ struct Sync {
         guard let id = restore ? UUID(uuidString: args[1]) : current else { throw Failure("No valid snapshot selected") }
         let snapshot = try manifest(id)
         if !restore && changed && original != snapshot.files && !(device.base == nil && original?.keys.allSatisfy { roots.map(key).contains($0) } == true) { throw conflict }
-        guard (snapshot.media ?? []) == names else { throw Failure("Media mismatch") }
+        guard (snapshot.media ?? []) == names, (snapshot.traktor ?? []) == versions else { throw Failure("Snapshot folder configuration differs. Restore to a separate matching setup.") }
         let stages = roots.map { $0.deletingLastPathComponent().child("RB-Backup-" + UUID().uuidString) }
         let sources = roots.map { stored(folder(id), $0) }
         guard try combined(sources) == snapshot.files else { throw Failure("Corrupt snapshot") }

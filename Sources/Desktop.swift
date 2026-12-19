@@ -13,6 +13,8 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     let defaults = UserDefaults.standard
     @Published var repo = UserDefaults.standard.string(forKey: "repo") ?? ""
     @Published var library = UserDefaults.standard.string(forKey: "library") ?? fm.homeDirectoryForCurrentUser.child("Library/Pioneer/rekordbox").path
+    @Published var t3 = UserDefaults.standard.string(forKey: "t3") ?? ""
+    @Published var t4 = UserDefaults.standard.string(forKey: "t4") ?? ""
     @Published var folders = UserDefaults.standard.stringArray(forKey: "media") ?? []
     @Published var busy = false
     @Published var message = "Choose a shared folder to get started."
@@ -53,6 +55,8 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     func save() {
         defaults.set(repo, forKey: "repo")
         defaults.set(library, forKey: "library")
+        defaults.set(t3, forKey: "t3")
+        defaults.set(t4, forKey: "t4")
         defaults.set(folders, forKey: "media")
         history = []
         message = "Setup changed. Check both Macs before syncing."
@@ -66,7 +70,9 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         panel.message = kind
         guard panel.runModal() == .OK, let path = panel.url?.path else { return }
         if kind == "Shared repository" { repo = path }
-        else if kind == "Local library" { library = path }
+        else if kind == "rekordbox" { library = path }
+        else if kind == "Traktor Pro 3" { t3 = path }
+        else if kind == "Traktor Pro 4" { t4 = path }
         else if !folders.contains(path) { folders.append(path) }
         save()
     }
@@ -74,7 +80,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         guard ready else { return }
         if let id = id {
             let alert = NSAlert()
-            alert.messageText = "Restore the library and all media?"
+            alert.messageText = "Restore all libraries and all media?"
             alert.informativeText = "Replace local folders with snapshot " + id + ". Previous folders will remain beside them as backups."
             alert.addButton(withTitle: "Cancel")
             alert.addButton(withTitle: "Restore")
@@ -86,7 +92,9 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         history = []
         let engine = Sync(repo: URL(fileURLWithPath: repo), local: URL(fileURLWithPath: library),
                           state: fm.homeDirectoryForCurrentUser.child("Library/Application Support/RBSync"),
-                          media: folders.map { URL(fileURLWithPath: $0) }, report: { line in
+                          media: folders.map { URL(fileURLWithPath: $0) },
+                          traktor3: t3.isEmpty ? nil : URL(fileURLWithPath: t3),
+                          traktor4: t4.isEmpty ? nil : URL(fileURLWithPath: t4), report: { line in
             DispatchQueue.main.async {
                 if command == "history" { self.history.append(line) }
                 else { self.message = line }
@@ -117,10 +125,16 @@ struct Dashboard: View {
             Image(systemName: icon).foregroundColor(.accentColor).font(.title2).frame(width: 28)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).fontWeight(.medium)
-                Text(path.isEmpty ? "Select an empty folder on your NAS" : path)
+                Text(path.isEmpty ? (title.hasPrefix("Traktor") ? "Optional · Select Root Directory" : "Choose the shared NAS folder") : path)
                     .foregroundColor(.secondary).font(.caption).lineLimit(1).truncationMode(.middle).help(path)
             }
             Spacer()
+            if title.hasPrefix("Traktor") && !path.isEmpty {
+                Button("Clear") {
+                    if title == "Traktor Pro 3" { model.t3 = "" } else { model.t4 = "" }
+                    model.save()
+                }
+            }
             Button("Choose…") { model.choose(title) }
         }.padding(8)
     }
@@ -132,7 +146,7 @@ struct Dashboard: View {
                     .cornerRadius(14)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("DJ setup").font(.title.bold())
-                    Text("Keep rekordbox closed on both Macs during sync.").foregroundColor(.secondary)
+                    Text("Close rekordbox and Traktor on both Macs before syncing.").foregroundColor(.secondary)
                 }
                 Spacer()
                 Button("Sync Now") { model.run("sync") }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!model.ready)
@@ -140,10 +154,14 @@ struct Dashboard: View {
             GroupBox {
                 row("Shared repository", model.repo, "externaldrive.connected.to.line.below")
                 Divider()
-                row("Local library", model.library, "music.note.list")
+                row("rekordbox", model.library, "music.note.list")
+                Divider()
+                row("Traktor Pro 3", model.t3, "record.circle")
+                Divider()
+                row("Traktor Pro 4", model.t4, "record.circle")
             }.disabled(model.busy)
             HStack {
-                Text("Media folders").font(.headline)
+                Text("Shared media folders").font(.headline)
                 Spacer()
                 Button("Add Folder…") { model.choose("Media folder") }
             }.disabled(model.busy)
@@ -180,6 +198,6 @@ struct Dashboard: View {
                 Button("Pull") { model.run("pull") }
                 Button("Publish") { model.run("push") }
             }.disabled(!model.ready)
-        }.padding(26).frame(minWidth: 650, idealWidth: 710, minHeight: 520, idealHeight: 550)
+        }.padding(26).frame(minWidth: 650, idealWidth: 710, minHeight: 660, idealHeight: 700)
     }
 }

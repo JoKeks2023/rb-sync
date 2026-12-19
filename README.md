@@ -4,7 +4,7 @@
 
 **Prepare on one Mac. Play on the other.**
 
-A native macOS app for moving your rekordbox library and music folders together through a NAS.
+A native macOS app for moving rekordbox, Traktor Pro 3 / 4 and shared music folders together through a NAS.
 
 ![macOS 12+](https://img.shields.io/badge/macOS-12%2B-24292f?logo=apple)
 ![SwiftUI](https://img.shields.io/badge/SwiftUI-native-5064de?logo=swift&logoColor=white)
@@ -26,7 +26,7 @@ flowchart LR
 ```
 
 > [!IMPORTANT]
-> Use one Mac at a time. Close rekordbox on both Macs before syncing and wait for writes to finish. Try disposable copies first and keep a separate backup. Test playback before a gig.
+> Use one Mac at a time. Close rekordbox and Traktor on both Macs before syncing and wait for writes to finish. Try disposable copies first and keep a separate backup. Test playback before a gig.
 
 ## Set up both Macs
 
@@ -41,10 +41,18 @@ flowchart LR
 
 Choose separate, non-overlapping folders. The media folder names are fixed at first publication. Changing the set requires a fresh repository and local state. The desktop app uses one state directory per user.
 
+## Add Traktor Pro 3 or 4
+
+Choose the active [Native Instruments Root Directory](https://support.native-instruments.com/support/solutions/articles/69000879521-traktor-error-message-could-not-initialize-traktor-with-root-directory-set-to-) containing `collection.nml` in the matching Traktor row. Leave unused versions blank. Each version gets a separate folder. RB Sync copies the entire directory, including settings and backups. Match software versions and check audio and controller settings on both Macs.
+
+**Add your music once** under Shared media folders. Both DJ apps should reference that same location. Each snapshot stores one copy of each selected folder. Collections, playlists and cues stay in their original formats. There is no cross-app conversion.
+
+Already using RB Sync? Update both Macs first. On the up-to-date Mac, add the profiles and click **Publish**. On the other Mac choose empty destination folders for the new profiles and click **Pull**. Preserve existing collections separately before switching. Removing a published profile or restoring a snapshot with different profiles is blocked.
+
 ## Switching Macs
 
-1. **Before opening rekordbox**, mount the share and choose **Sync Now** from the waveform menu. Wait for success.
-2. **After closing rekordbox**, click **Publish**. A change to media alone also creates a new snapshot.
+1. **Before opening either DJ app**, mount the share and choose **Sync Now** from the waveform menu. Wait for success.
+2. **After closing both apps**, click **Publish**. A change to media alone also creates a new snapshot.
 3. **If both Macs changed**, stop and preserve both copies. Review **History** and explicitly restore a version. Restore replaces every selected folder and keeps the previous ones beside them as `RB-Backup-*`. Publish again to make the restored version current.
 
 ## What travels with a snapshot?
@@ -52,6 +60,7 @@ Choose separate, non-overlapping folders. The media folder names are fixed at fi
 | Included | Outside the snapshot |
 |---|---|
 | Entire local rekordbox folder, including databases, artwork and analysis files | Music outside the selected folders |
+| Selected Traktor root directories | Traktor data outside the selected roots and media folders |
 | All files and subfolders in each selected media folder | Audio drivers, hardware, licenses and settings stored elsewhere |
 | SHA-256 manifest, sizes, permissions and parent ID | RB Sync preferences and device state |
 

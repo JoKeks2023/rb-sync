@@ -17,7 +17,10 @@ guard let path = env["RB_REPO"], path.hasPrefix("/"),
 do {
     try Sync(repo: URL(fileURLWithPath: path),
              local: location("RB_LIBRARY", "Library/Pioneer/rekordbox"),
-             state: location("RB_STATE", "Library/Application Support/RBSync"), media: (env["RB_MEDIA"] ?? "").split(separator: ":").map { URL(fileURLWithPath: String($0)) }).execute(args)
+             state: location("RB_STATE", "Library/Application Support/RBSync"),
+             media: (env["RB_MEDIA"] ?? "").split(separator: ":").map { URL(fileURLWithPath: String($0)) },
+             traktor3: env["RB_TRAKTOR3"].map { URL(fileURLWithPath: $0) },
+             traktor4: env["RB_TRAKTOR4"].map { URL(fileURLWithPath: $0) }).execute(args)
 } catch let error as Failure {
     print(error.message)
     exit(error.code)

@@ -17,3 +17,7 @@ Exit codes are 0 for success, 1 for operational errors, 2 for usage, 3 for proce
 ## Media
 
 Set `RB_MEDIA` to a colon-separated list of absolute folder paths before the first publish, for example `export RB_MEDIA="/Volumes/DJ/Tracks:/Volumes/DJ/Samples"`. Set the same folder names on every Mac, keeping absolute paths identical for rekordbox. The CLI does not load desktop folder preferences. Use the same configuration when sharing state.
+
+## Traktor
+
+Optionally export `RB_TRAKTOR3` and/or `RB_TRAKTOR4` with absolute paths to separate Traktor root directories. Keep RB_LIBRARY configured for rekordbox. Close both applications. Use a single RB_MEDIA list for all profiles. Select existing collection roots on the publishing Mac and empty destinations on the receiving Mac. Use push to add a version to an existing setup. Never share a root between versions.
