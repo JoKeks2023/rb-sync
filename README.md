@@ -49,7 +49,18 @@ Choose the active [Native Instruments Root Directory](https://support.native-ins
 
 Already using RB Sync? Update both Macs first. On the up-to-date Mac, add the profiles and click **Publish**. On the other Mac choose empty destination folders for the new profiles and click **Pull**. Preserve existing collections separately before switching. Removing a published profile or restoring a snapshot with different profiles is blocked.
 
-## Switching Macs
+## Automatic sync
+
+After the first manual sync, enable **Auto-publish** on each Mac and leave RB Sync running in the menu bar. Mount the share before starting a session.
+
+- **Start** with **Pull & Open** in the window or waveform menu. Choose the corresponding application once. Option-click to change it. A failed pull blocks launch. Direct launches from Finder or the Dock bypass the preflight.
+- **Quit** the DJ application. RB Sync waits at least 15 seconds and checks that both DJ apps are closed locally. If anything changed, it publishes a complete new snapshot. Wait for publication to finish before switching Macs.
+- **Overnight**, RB Sync attempts one check between 03:00 and 06:00 local time while awake and idle. It does not wake the Mac. Errors appear in the app. Retry manually if the NAS was unavailable.
+- **After changing folders or restoring**, review the setup and re-enable automation.
+
+The NAS stores a linear history. A publish never changes another Mac's active files. RB Sync cannot tell whether the other Mac is editing. If both Macs edit the same base, the first successful publication advances HEAD. The second Mac keeps its local edits and stops for manual recovery. It does not create a remote branch or merge databases.
+
+## Switching Macs manually
 
 1. **Before opening either DJ app**, mount the share and choose **Sync Now** from the waveform menu. Wait for success.
 2. **After closing both apps**, click **Publish**. A change to media alone also creates a new snapshot.

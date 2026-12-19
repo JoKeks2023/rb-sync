@@ -4,7 +4,7 @@ Each device keeps a UUID, repository UUID, base and full baseline manifest in lo
 
 Downloads verify source and staged trees before an exclusive rename or atomic directory swap. FileManager copies metadata. SHA-256 covers regular file bytes. Paths, empty directories, sizes and POSIX modes are compared. Links and special files are rejected. ACLs, extended attributes and timestamps are not independently verified. SMB permission translation can cause verification failures.
 
-Process checks use running application metadata and process paths at operation boundaries. They cannot prevent a launch during a copy. Keep rekordbox closed throughout. No automatic launch, retry or pruning. All history is retained. After interruption inspect state, HEAD, backups and orphan staging folders. Only remove a stale publish.lock after confirming all writers have stopped. A crash between replacement and state update may require explicit restore. Never promote incomplete folders manually.
+Process checks use running application metadata and process paths at operation boundaries. They cannot prevent a launch during a copy. Keep rekordbox closed throughout. The desktop launcher waits for a successful pull. Background publication uses the same base check and publication lock as manual push. No automatic pruning. All history is retained. After interruption inspect state, HEAD, backups and orphan staging folders. Only remove a stale publish.lock after confirming all writers have stopped. A crash between replacement and state update may require explicit restore. Never promote incomplete folders manually.
 
 Use trusted storage only. Snapshots and manifests contain private data in plaintext. Hashes detect corruption, not malicious replacements.
 

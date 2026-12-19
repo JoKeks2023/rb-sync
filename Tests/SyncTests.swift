@@ -113,3 +113,45 @@ extension SyncTests {
         }
     }
 }
+
+extension SyncTests {
+    func testAutoSchedule() throws {
+        var policy = AutoPublish()
+        let cal = Calendar.current
+        let now = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 1, day: 1, hour: 3)))
+        policy.closed(at: now)
+        XCTAssertFalse(policy.take(at: now, available: true))
+        XCTAssertFalse(policy.take(at: now.addingTimeInterval(20), available: false))
+        XCTAssertTrue(policy.take(at: now.addingTimeInterval(30), available: true))
+        XCTAssertFalse(policy.take(at: now.addingTimeInterval(60), available: true))
+        XCTAssertTrue(policy.take(at: now.addingTimeInterval(86400), available: true))
+    }
+
+    func testAutomaticConflictAndLaunch() throws {
+        let root = fm.temporaryDirectory.child(UUID().uuidString)
+        try root.make()
+        defer { try? fm.removeItem(at: root) }
+        let repo = root.child("repo")
+        try repo.make()
+        let a = Sync(repo: repo, local: root.child("a"), state: root.child("sa"), check: {})
+        let b = Sync(repo: repo, local: root.child("b"), state: root.child("sb"), check: {})
+        try a.execute(["init"])
+        try a.local.make()
+        let x = a.local.child("master.db"), y = b.local.child("master.db")
+        try Data([1]).write(to: x)
+        XCTAssertThrowsError(try a.execute(["launch"]))
+        XCTAssertThrowsError(try a.execute(["automatic"]))
+        try a.execute(["push"])
+        try b.execute(["launch"])
+        XCTAssertEqual(try Data(contentsOf: y), Data([1]))
+        try Data([2]).write(to: x)
+        try a.execute(["automatic"])
+        try Data([3]).write(to: y)
+        XCTAssertThrowsError(try b.execute(["automatic"]))
+        XCTAssertThrowsError(try b.execute(["launch"]))
+        XCTAssertEqual(try Data(contentsOf: y), Data([3]))
+        try Data([1]).write(to: y)
+        try b.execute(["launch"])
+        XCTAssertEqual(try Data(contentsOf: y), Data([2]))
+    }
+}

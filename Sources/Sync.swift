@@ -74,6 +74,25 @@ func idle() throws {
     }
 }
 
+struct AutoPublish {
+    var due: Date?
+    var lastNight: Date?
+
+    mutating func closed(at now: Date) {
+        due = now.addingTimeInterval(15)
+    }
+
+    mutating func take(at now: Date, available: Bool, calendar: Calendar = .current) -> Bool {
+        guard available else { return false }
+        let hour = calendar.component(.hour, from: now)
+        let nightly = (3..<6).contains(hour) && !(lastNight.map { calendar.isDate($0, inSameDayAs: now) } ?? false)
+        guard due.map({ now >= $0 }) ?? nightly else { return false }
+        due = nil
+        if nightly { lastNight = now }
+        return true
+    }
+}
+
 struct Sync {
     let repo, local, state: URL
     var media: [URL] = []
@@ -179,6 +198,8 @@ struct Sync {
         if args == ["status"] { return }
         try check()
         let published = try current.map(manifest)
+        if args == ["launch"] && current == nil { throw Failure("Publish the first snapshot before launching.") }
+        if args == ["automatic"] && device.base == nil { throw Failure("Sync manually before enabling automatic publication.") }
         let previous = published?.traktor ?? []
         let adding = Set(previous).isSubset(of: versions)
         if current != nil && previous != versions && !(args == ["push"] && adding) {
@@ -199,7 +220,12 @@ struct Sync {
         let behind = device.base != current
         let restore = args.first == "restore"
         let conflict = Failure("Conflict. Back up local changes and use restore <id> to explicitly select a snapshot.", 4)
-        if args == ["push"] || (args == ["sync"] && !behind) {
+        if args == ["automatic"] && !changed { report("No local changes"); return }
+        if args == ["launch"] && !behind {
+            guard roots.allSatisfy({ original?[key($0)] != nil }) else { throw Failure("Missing local folder. Check the setup before launching.") }
+            guard try head.read() as UUID? == current else { throw conflict }
+        }
+        if args == ["automatic"] || args == ["push"] || (args == ["sync"] && !behind) {
             guard !behind else { throw conflict }
             guard let files = original, roots.allSatisfy({ files[key($0)] != nil }), files.contains(where: { $0.key.hasPrefix("/") && $0.value.hash != nil }) else { throw Failure("Missing or empty library") }
             for version in versions {

@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     static let shared = Desktop()
@@ -20,6 +21,13 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var message = "Choose a shared folder to get started."
     @Published var failed = false
     @Published var history = [String]()
+    @Published var automatic = UserDefaults.standard.bool(forKey: "automatic") {
+        didSet {
+            defaults.set(automatic, forKey: "automatic")
+            if !automatic { schedule.due = nil }
+        }
+    }
+    var schedule = AutoPublish(lastNight: UserDefaults.standard.object(forKey: "night") as? Date)
     var window: NSWindow!
     var item: NSStatusItem!
     var ready: Bool { !busy && !repo.isEmpty }
@@ -32,7 +40,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "waveform.circle", accessibilityDescription: "RB Sync")
         let menu = NSMenu()
-        for (title, action) in [("Open RB Sync", #selector(show)), ("Sync Now", #selector(syncNow)), ("Quit RB Sync", #selector(quit))] {
+        for (title, action) in [("Open RB Sync", #selector(show)), ("Sync Now", #selector(syncNow)), ("Pull & Open rekordbox", #selector(openRB)), ("Pull & Open Traktor 3", #selector(openT3)), ("Pull & Open Traktor 4", #selector(openT4)), ("Quit RB Sync", #selector(quit))] {
             menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
         }
         item.menu = menu
@@ -42,6 +50,9 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         appItem.submenu = menu.copy() as? NSMenu
         NSApp.mainMenu = main
         show()
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(terminated(_:)),
+            name: NSWorkspace.didTerminateApplicationNotification, object: nil)
+        Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.tick() }
         if ready { run("status") }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { show(); return true }
@@ -52,7 +63,54 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         NSApp.activate(ignoringOtherApps: true)
     }
     @objc func syncNow() { show(); if ready { run("sync") } }
+    @objc func terminated(_ event: Notification) {
+        guard automatic, let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              [app.bundleIdentifier, app.localizedName, app.executableURL?.path].compactMap({ $0 }).contains(where: isDJProcess) else { return }
+        schedule.closed(at: Date())
+    }
+
+    func tick() {
+        guard automatic, ready, NSApp.modalWindow == nil else { return }
+        let running = NSWorkspace.shared.runningApplications.contains { app in
+            [app.bundleIdentifier, app.localizedName, app.executableURL?.path].compactMap { $0 }.contains(where: isDJProcess)
+        }
+        guard schedule.take(at: Date(), available: !running) else { return }
+        defaults.set(schedule.lastNight, forKey: "night")
+        run("automatic")
+    }
+
+    @objc func openRB() { launch("rekordbox") }
+    @objc func openT3() { launch("Traktor Pro 3") }
+    @objc func openT4() { launch("Traktor Pro 4") }
+
+    func launch(_ title: String) {
+        show()
+        guard ready else { return }
+        if (title == "Traktor Pro 3" && t3.isEmpty) || (title == "Traktor Pro 4" && t4.isEmpty) {
+            message = "Choose the matching Traktor root first."
+            return
+        }
+        let key = "app-" + title
+        var target = defaults.url(forKey: key)
+        if (target.map({ !fm.fileExists(atPath: $0.path) }) ?? true) || NSEvent.modifierFlags.contains(.option) {
+            let panel = NSOpenPanel()
+            panel.directoryURL = URL(fileURLWithPath: "/Applications")
+            panel.allowedContentTypes = [.applicationBundle]
+            panel.message = "Choose " + title + " to open after a successful pull."
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            let expected = title == "rekordbox" ? "rekordbox" : "traktor"
+            guard url.lastPathComponent.lowercased().contains(expected) else {
+                message = "Choose the matching DJ application."
+                return
+            }
+            defaults.set(url, forKey: key)
+            target = url
+        }
+        if let target = target { run("launch", opening: target) }
+    }
+
     func save() {
+        automatic = false
         defaults.set(repo, forKey: "repo")
         defaults.set(library, forKey: "library")
         defaults.set(t3, forKey: "t3")
@@ -76,7 +134,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         else if !folders.contains(path) { folders.append(path) }
         save()
     }
-    func run(_ command: String, id: String? = nil) {
+    func run(_ command: String, id: String? = nil, opening: URL? = nil) {
         guard ready else { return }
         if let id = id {
             let alert = NSAlert()
@@ -86,6 +144,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
             alert.addButton(withTitle: "Restore")
             guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
+        if command == "restore" { automatic = false }
         busy = true
         failed = false
         message = "Checking setup…"
@@ -103,7 +162,18 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 try engine.execute([command] + (id.map { [$0] } ?? []))
+                if opening != nil { try engine.check() }
                 DispatchQueue.main.async {
+                    if let target = opening {
+                        NSWorkspace.shared.openApplication(at: target, configuration: .init()) { _, error in
+                            DispatchQueue.main.async {
+                                self.busy = false
+                                self.failed = error != nil
+                                self.message = error?.localizedDescription ?? "Opened " + target.lastPathComponent
+                            }
+                        }
+                        return
+                    }
                     if command == "history" { self.message = "Snapshots: " + String(self.history.count) }
                     self.busy = false
                 }
@@ -112,6 +182,10 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                     self.message = (error as? Failure)?.message ?? error.localizedDescription
                     self.failed = true
                     self.busy = false
+                    if command == "automatic" {
+                        self.item.button?.toolTip = self.message
+                        self.show()
+                    }
                 }
             }
         }
@@ -134,6 +208,11 @@ struct Dashboard: View {
                     if title == "Traktor Pro 3" { model.t3 = "" } else { model.t4 = "" }
                     model.save()
                 }
+            }
+            if title != "Shared repository" && !path.isEmpty {
+                Button("Pull & Open") { model.launch(title) }
+                    .disabled(!model.ready)
+                    .help("Pull first, then launch. Option-click to change the application.")
             }
             Button("Choose…") { model.choose(title) }
         }.padding(8)
@@ -184,6 +263,9 @@ struct Dashboard: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.disabled(model.busy)
+            Toggle("Auto-publish after quitting DJ apps and nightly at 03:00", isOn: $model.automatic)
+                .disabled(!model.ready)
+                .help("Keep RB Sync running. Checks this Mac only. Requires a previous manual sync.")
             Divider()
             HStack {
                 if model.busy { ProgressView().controlSize(.small) }
