@@ -1170,3 +1170,54 @@ extension SyncTests {
         XCTAssertEqual(files.count, 353)
     }
 }
+
+extension SyncTests {
+    func testInstallerDockSelection() throws {
+        let folder = fm.temporaryDirectory.child("Applications/RB Sync")
+        let current: [Installation.Tile] = [["tile-type": "spacer-tile"]]
+        let wanted = Set(Installation.products.prefix(2).map { $0.identifier })
+        let first = Installation.dockItems(current, selected: wanted, folder: folder)
+        XCTAssertEqual(first.count, 3)
+        let second = Installation.dockItems(first + [first[1]], selected: wanted, folder: folder)
+        XCTAssertTrue((first as NSArray).isEqual(to: second))
+        let moved = Installation.dockItems(second, selected: wanted, folder: folder.child("new"))
+        let data = try XCTUnwrap(moved[2]["tile-data"] as? Installation.Tile)
+        let url = try XCTUnwrap(data["file-data"] as? Installation.Tile)
+        let text = try XCTUnwrap(url["_CFURLString"] as? String)
+        XCTAssertEqual(URL(string: text)?.path, folder.child("new").child("RB Sync – RB.app").path)
+        XCTAssertEqual(moved.first?["tile-type"] as? String, "spacer-tile")
+        XCTAssertTrue((first as NSArray).isEqual(to: Installation.dockItems(first, selected: [], folder: folder)))
+    }
+
+    func testInstallSignedPayloadInTemporaryDirectory() throws {
+        let products = Bundle(for: SyncTests.self).bundleURL.deletingLastPathComponent()
+        let installer = products.child("RB Sync Installer.app")
+        guard let bundle = Bundle(url: installer) else { throw XCTSkip("Build the Installer target first.") }
+        let version = try XCTUnwrap(bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+        let source = installer.child("Contents/Helpers")
+        let temp = fm.temporaryDirectory.child(UUID().uuidString)
+        try temp.make()
+        defer { try? fm.removeItem(at: temp) }
+        let apps = temp.child("Applications")
+        let installed = apps.child("RB Sync")
+        let retired = temp.child("old")
+        func install() throws {
+            try Installation.install(payload: source, at: apps, version: version) { old in
+                try fm.moveItem(at: old, to: retired)
+            }
+        }
+        try install()
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: installed.path).count, 4)
+        XCTAssertThrowsError(try Installation.install(payload: source, at: apps, version: "wrong"))
+        try install()
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: retired.path).count, 4)
+        for target in DockTarget.allCases {
+            let item = installed.child(target.launcher).child("Contents/Resources/Launch.rbsync")
+            XCTAssertEqual(DockTarget.request(item, beside: installed.child("RB Sync.app")), target)
+        }
+        let extra = installed.child("preserve")
+        try Data([42]).write(to: extra)
+        XCTAssertThrowsError(try install())
+        XCTAssertEqual(try Data(contentsOf: extra), Data([42]))
+    }
+}
