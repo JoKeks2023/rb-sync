@@ -46,14 +46,15 @@ These are last-known checks. An offline Mac can change after its last report. A 
 
 ## rclone · Beta
 
-Use an existing [rclone remote](https://rclone.org/docs/) as a versioned destination. RB Sync uses the rclone executable directly. No mount, FUSE or RB Sync OAuth registration is required. Each backend has its own authentication requirements.
+Choose **Folder / SMB → rclone…** in RB Sync. The setup assistant can create a private connection or use an [existing rclone remote](https://rclone.org/docs/). No mount or FUSE is required.
 
-1. Install rclone on both Macs with `brew install rclone` or put the executable in `/usr/local/bin`. Run [`rclone config`](https://rclone.org/commands/rclone_config/) in Terminal on each Mac. Set up a trusted remote pointing to the same storage. For bucket-based services, use an alias targeting a dedicated bucket or subfolder.
-2. On the first Mac select **Folder / SMB → rclone…**. Pick a remote and leave the code blank. Save the private **Pairing Code**. This creates a repository under `RB-Sync/<code>/`.
-3. Start with disposable libraries. **Publish** from the first Mac and wait for confirmation. On the other Mac choose the matching remote, enter the pairing code, select empty local destinations and **Pull**. Run **Verify** on each Mac.
-4. Close the DJ apps before switching Macs. Publish manually from one Mac at a time. **Sync Now** can publish too. Automatic publication is disabled for rclone. **Disconnect** returns to the previous folder and leaves the rclone configuration and stored history intact.
+1. Install rclone on both Macs with Homebrew or put the executable in `/usr/local/bin`. For a first test, select **Local test folder** and choose a disposable folder outside the libraries.
+2. Select **Create** on the first Mac. For OneDrive, Google Drive, Dropbox or Box, choose **Sign In & Connect** and finish in the browser. The wizard uses rclone’s provider defaults. If a custom OAuth client, a specific drive or another backend is required, choose **Existing remote** after configuring [rclone](https://rclone.org/commands/rclone_config/).
+3. Save the private **Pairing Code**. The repository lives under `RB-Sync/<code>/`. Select only synthetic libraries, close the DJ apps and click **Publish**. Wait for confirmation.
+4. On the other Mac choose the same storage, select **Join**, enter the code, select empty local destinations and **Pull**. Run **Verify** on each Mac.
+5. Publish manually from one Mac at a time. **Sync Now** can publish too. Automatic publication is disabled for rclone.
 
-The app reads named remotes from the default non-interactive rclone configuration. Shell environment overrides and interactive configuration passwords are unsupported. Credentials stay under rclone's control. Use a trusted remote with reliable file listings and read-after-write behavior. RB Sync does not encrypt these objects itself.
+The wizard creates a private rclone configuration in the user's Application Support directory. Login tokens are stored in that file with user-only permissions, outside Keychain. **Disconnect** removes the managed configuration and returns to the previous folder. It preserves remote data and independently configured remotes. Revoke provider access separately. For existing remotes use the default non-interactive configuration. Shell environment overrides and interactive configuration passwords are unsupported. RB Sync does not encrypt remote objects itself.
 
 **Conflict handling.** Backends differ in their consistency guarantees. Concurrent publications can produce two successors. As soon as both are visible, RB Sync stops and retains both. Keep both local libraries and the remote intact for manual recovery. Never delete a version to force a sync.
 

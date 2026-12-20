@@ -908,3 +908,31 @@ extension SyncTests {
         wait(for: [done], timeout: 120)
     }
 }
+
+extension SyncTests {
+    func testManagedRcloneCreateAndJoin() throws {
+        guard ["/opt/homebrew/bin/rclone", "/usr/local/bin/rclone"].contains(where: fm.isExecutableFile(atPath:))
+        else { throw XCTSkip("Requires rclone") }
+        let done = expectation(description: "Native setup")
+        DispatchQueue.global().async {
+            defer { done.fulfill() }
+            do {
+                let root = fm.temporaryDirectory.child(UUID().uuidString)
+                try root.make()
+                defer { try? fm.removeItem(at: root) }
+                let folder = root.child("Synthetic Music"), config = root.child("Config")
+                try folder.make()
+                let a = try RcloneAccount.configure(.alias, name: "DJ Music", code: "", folder: folder, settings: config)
+                let b = try RcloneAccount.configure(.alias, name: "Second", code: a.root, folder: folder, settings: config)
+                XCTAssertEqual(a.root, b.root)
+                let file = try XCTUnwrap(a.configuration(in: config))
+                XCTAssertNotEqual(file, b.configuration(in: config))
+                XCTAssertEqual(try fm.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int, 0o600)
+                XCTAssertThrowsError(try RcloneAccount.configure(.alias, name: "-v", code: "", folder: folder, settings: config))
+                XCTAssertThrowsError(try RcloneAccount.configure(.alias, name: "Third", code: "s_missing", folder: folder, settings: config))
+                XCTAssertEqual(try fm.contentsOfDirectory(atPath: config.path).count, 2)
+            } catch { XCTFail((error as? Failure)?.message ?? error.localizedDescription) }
+        }
+        wait(for: [done], timeout: 90)
+    }
+}

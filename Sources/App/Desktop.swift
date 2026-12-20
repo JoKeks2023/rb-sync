@@ -43,7 +43,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     var started = false
     var window: NSWindow!
     var item: NSStatusItem!
-    var ready: Bool { !busy && (!folderMode || !repo.isEmpty) }
+    var ready: Bool { !busy && !showRemoteSetup && (!folderMode || !repo.isEmpty) }
     @Published var cloud = UserDefaults.standard.data(forKey: "cloudAccount").flatMap {
         try? JSONDecoder().decode(CloudAccount.self, from: $0)
     }
@@ -52,80 +52,32 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     }
     var folderMode: Bool { cloud == nil && rclone == nil }
 
+    @Published var showRemoteSetup = false
+
     func setupRclone() {
         guard canSwitch() else { return }
-        busy = true
-        message = "Looking for configured rclone remotes…"
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try RcloneAccount.remotes() }
-            DispatchQueue.main.async {
-                self.busy = false
-                do {
-                    let names = try result.get()
-                    guard !names.isEmpty else {
-                        self.message = "Run rclone config in Terminal to add a remote, then retry."
-                        return
-                    }
-                    self.chooseRclone(names)
-                } catch {
-                    self.failed = true
-                    self.message = (error as? Failure)?.message ?? "Could not read rclone remote names."
-                }
-            }
-        }
-    }
-
-    private func chooseRclone(_ names: [String]) {
-        let prompt = NSAlert()
-        prompt.messageText = "rclone · Beta"
-        prompt.informativeText = "Choose a trusted remote configured with rclone config. Leave the code empty on the first Mac. On the second Mac, use the same storage and paste the pairing code. Publish from one Mac at a time."
-        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 33, width: 340, height: 26), pullsDown: false)
-        picker.addItems(withTitles: names)
-        if let current = rclone?.remote { picker.selectItem(withTitle: current) }
-        let code = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
-        code.placeholderString = "Pairing code from first Mac (optional)"
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 62))
-        box.addSubview(picker)
-        box.addSubview(code)
-        prompt.accessoryView = box
-        prompt.addButton(withTitle: "Connect")
-        prompt.addButton(withTitle: "Cancel")
-        guard prompt.runModal() == .alertFirstButtonReturn, let remote = picker.titleOfSelectedItem else {
-            message = "Storage unchanged."
-            return
-        }
-        let pairing = code.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        busy = true
         probeID = UUID()
         probing = false
-        message = "Checking rclone repository…"
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try RcloneAccount.connect(remote, code: pairing) }
-            DispatchQueue.main.async {
-                self.busy = false
-                switch result {
-                case .success(let account):
-                    self.cloud?.forget()
-                    self.cloud = nil
-                    self.defaults.removeObject(forKey: "cloudAccount")
-                    self.rclone = account
-                    self.defaults.set(try? JSONEncoder().encode(account), forKey: "rcloneAccount")
-                    self.save()
-                    self.message = pairing.isEmpty ? "Repository created. Publish your test setup." : "Repository connected. Check Status and Pull."
-                    if pairing.isEmpty { self.pairingCode() }
-                case .failure(let error):
-                    self.failed = true
-                    self.message = (error as? Failure)?.message ?? "Check rclone access and pairing code."
-                }
-            }
-        }
+        showRemoteSetup = true
+    }
+
+    func acceptRclone(_ account: RcloneAccount) {
+        let previous = rclone
+        cloud?.forget()
+        cloud = nil
+        defaults.removeObject(forKey: "cloudAccount")
+        rclone = account
+        defaults.set(try? JSONEncoder().encode(account), forKey: "rcloneAccount")
+        previous?.forget()
+        save()
+        message = "Repository connected. Check Status before syncing."
     }
 
     private var baseState: URL { fm.homeDirectoryForCurrentUser.child("Library/Application Support/RBSync") }
     private var activeState: URL { rclone.map { baseState.child($0.directory) } ?? cloud.map { baseState.child($0.directory) } ?? baseState }
 
     private func canSwitch() -> Bool {
-        guard !busy, NSApp.modalWindow == nil else { return false }
+        guard !busy, !showRemoteSetup, NSApp.modalWindow == nil else { return false }
         if fm.fileExists(atPath: activeState.child("pending.json").path) {
             message = "Finish recovery with the current provider first."
             failed = true
@@ -136,6 +88,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
 
     func disconnectCloud() {
         guard canSwitch(), !folderMode else { return }
+        rclone?.forget()
         rclone = nil
         defaults.removeObject(forKey: "rcloneAccount")
         cloud?.forget()
@@ -197,6 +150,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                 switch result {
                 case .success(let account):
                     self.cloud?.forget()
+                    self.rclone?.forget()
                     self.rclone = nil
                     self.defaults.removeObject(forKey: "rcloneAccount")
                     self.cloud = account
@@ -532,7 +486,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
             return
         }
         show()
-        guard !busy, NSApp.modalWindow == nil else { NSSound.beep(); return }
+        guard !busy, !showRemoteSetup, NSApp.modalWindow == nil else { NSSound.beep(); return }
         guard !folderMode || !repo.isEmpty else { message = "Choose a shared repository first."; return }
         if (title == "Traktor Pro 3" && t3.isEmpty) || (title == "Traktor Pro 4" && t4.isEmpty) {
             message = "Choose the matching Traktor root first."
@@ -713,6 +667,136 @@ private struct UtilityButton: ButtonStyle {
             .overlay(Rectangle().strokeBorder(Graphite.line, lineWidth: configuration.isPressed ? 2 : 1))
             .opacity(enabled ? 1 : 0.55)
             .contentShape(Rectangle())
+    }
+}
+
+private struct RemoteSetup: View {
+    @ObservedObject var model: Desktop
+    @State private var backend = RcloneAccount.Backend.onedrive
+    @State private var remote = ""
+    @State private var name = "DJ Music"
+    @State private var names = [String]()
+    @State private var code = ""
+    @State private var join = false
+    @State private var folder: URL?
+    @State private var notice = ""
+    @State private var loading = false
+    @State private var created: String?
+
+    private var browser: Bool { backend != .existing && backend != .alias }
+
+    private func loadNames() {
+        loading = true
+        notice = ""
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try RcloneAccount.remotes() }
+            DispatchQueue.main.async {
+                loading = false
+                if case .success(let list) = result {
+                    names = list
+                    remote = list.first ?? ""
+                    if list.isEmpty { notice = "No existing remotes. Choose a provider above to add one." }
+                } else { notice = "Check your rclone installation and default configuration." }
+            }
+        }
+    }
+
+    private func connect() {
+        let selection = backend
+        let label = selection == .existing ? remote : name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pairing = join ? code.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let directory = folder
+        guard !join || !pairing.isEmpty else { notice = "Enter the code from your first Mac."; return }
+        model.busy = true
+        notice = browser ? "Complete sign-in in your browser. This can take up to three minutes." : "Checking storage…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try RcloneAccount.configure(selection, name: label, code: pairing, folder: directory) }
+            DispatchQueue.main.async {
+                model.busy = false
+                switch result {
+                case .success(let account):
+                    model.acceptRclone(account)
+                    created = account.root
+                    notice = ""
+                case .failure(let error):
+                    notice = (error as? Failure)?.message ?? "Could not connect. Check the provider and pairing code."
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Image(systemName: "externaldrive.connected.to.line.below").foregroundColor(Graphite.amber)
+                Text("rclone").font(.headline)
+                Spacer()
+                Text("BETA").foregroundColor(Graphite.amber)
+            }
+            Divider()
+            if let value = created {
+                Text("Repository connected").fontWeight(.semibold)
+                Text("Keep this code private. Choose Join on your other Mac and select the same storage.")
+                Text(value).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                HStack {
+                    Button("Copy code") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(value, forType: .string)
+                    }
+                    Spacer()
+                    Button("Done") { model.showRemoteSetup = false }.keyboardShortcut(.defaultAction)
+                }
+            } else {
+                Group {
+                    Picker("Storage", selection: $backend) {
+                        ForEach(RcloneAccount.Backend.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.onChange(of: backend) { value in
+                        notice = ""
+                        if value == .existing { loadNames() }
+                    }
+                    if backend == .existing {
+                        Picker("Remote", selection: $remote) {
+                            ForEach(names, id: \.self) { Text($0).tag($0) }
+                        }
+                    } else {
+                        TextField("Connection name", text: $name)
+                    }
+                    if backend == .alias {
+                        Button(folder?.lastPathComponent ?? "Choose a local test folder…") {
+                            let panel = NSOpenPanel()
+                            panel.canChooseFiles = false
+                            panel.canChooseDirectories = true
+                            if panel.runModal() == .OK { folder = panel.url }
+                        }
+                    }
+                    Picker("Repository", selection: $join) {
+                        Text("Create").tag(false)
+                        Text("Join").tag(true)
+                    }.pickerStyle(.segmented)
+                    if join { TextField("Pairing code from first Mac", text: $code) }
+                    if browser {
+                        Text("rclone opens your browser and uses the default drive. Login tokens stay in a private local rclone file until you disconnect. Some providers require a preconfigured remote.")
+                    }
+                    Text("Use test data. Publish from one Mac at a time.").foregroundColor(Graphite.amber)
+                }.disabled(model.busy || loading)
+                if !notice.isEmpty {
+                    HStack {
+                        if model.busy || loading { ProgressView().controlSize(.small) }
+                        Text(notice).textSelection(.enabled)
+                    }
+                }
+                HStack {
+                    Button("Cancel") { model.showRemoteSetup = false }.keyboardShortcut(.cancelAction)
+                    Spacer()
+                    Button(browser ? "Sign In & Connect…" : join ? "Join" : "Create") { connect() }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(loading || (backend == .existing && remote.isEmpty) || (backend == .alias && folder == nil))
+                }.disabled(model.busy)
+            }
+        }
+        .font(.system(size: 12)).controlSize(.small)
+        .padding(18).frame(width: 415).fixedSize(horizontal: false, vertical: true)
+        .interactiveDismissDisabled(model.busy)
     }
 }
 
@@ -920,5 +1004,6 @@ struct Dashboard: View {
         .foregroundColor(Graphite.text).accentColor(Graphite.amber)
         .background(Graphite.canvas).preferredColorScheme(.dark)
         .frame(minWidth: 475, idealWidth: 540, minHeight: 400, idealHeight: 434)
+        .sheet(isPresented: $model.showRemoteSetup) { RemoteSetup(model: model) }
     }
 }

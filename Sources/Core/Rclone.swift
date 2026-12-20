@@ -124,6 +124,80 @@ final class RcloneStore: ObjectStore {
 }
 
 public struct RcloneAccount: Codable, StorageProvider {
+    public enum Backend: String, CaseIterable {
+        case existing = "Existing remote"
+        case onedrive = "OneDrive"
+        case drive = "Google Drive"
+        case dropbox = "Dropbox"
+        case box = "Box"
+        case alias = "Local test folder"
+
+        var identifier: String {
+            switch self {
+            case .existing: return ""
+            case .onedrive: return "onedrive"
+            case .drive: return "drive"
+            case .dropbox: return "dropbox"
+            case .box: return "box"
+            case .alias: return "alias"
+            }
+        }
+    }
+
+    private(set) var managedID: UUID? = nil
+    private static var settings: URL {
+        fm.homeDirectoryForCurrentUser.child("Library/Application Support/RBSync/Remotes")
+    }
+
+    public static func configure(_ backend: Backend, name: String, code: String, folder: URL?) throws -> Self {
+        if backend == .existing { return try connect(name, code: code) }
+        return try configure(backend, name: name, code: code, folder: folder, settings: settings)
+    }
+
+    static func configure(_ backend: Backend, name: String, code: String, folder: URL?, settings: URL) throws -> Self {
+        guard backend != .existing, RcloneStore.validRemote(name), name.count <= 64,
+              name.trimmingCharacters(in: .whitespacesAndNewlines) == name,
+              name != ".", name != ".." else { throw Failure("Use a short remote name without special characters.") }
+        guard code.isEmpty || (code.hasPrefix("s_") && validKey(code)) else { throw Failure("Check the pairing code.") }
+        var arguments = ["config", "create", name, backend.identifier, "--no-output"]
+        if backend == .alias {
+            guard let folder = folder, try folder.exists(),
+                  try folder.resourceValues(forKeys: [.isDirectoryKey, .volumeIsLocalKey]).isDirectory == true,
+                  try folder.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal == true,
+                  !folder.path.contains("\n"), !folder.path.contains("\r") else {
+                throw Failure("Choose a local test folder.")
+            }
+            arguments += ["remote", folder.path]
+        }
+        let id = UUID()
+        let directory = settings.child(id.uuidString)
+        try fm.createDirectory(at: settings, withIntermediateDirectories: true)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        var keep = false
+        defer { if !keep { try? fm.removeItem(at: directory) } }
+        let file = directory.child("rclone.conf")
+        let runner = RcloneRunner(config: file)
+        _ = try runner.run(arguments)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        var account = try connect(name, code: code, runner: runner)
+        account.managedID = id
+        keep = true
+        return account
+    }
+
+    func configuration(in settings: URL) -> URL? {
+        managedID.map { settings.child($0.uuidString).child("rclone.conf") }
+    }
+
+    // Only delete the private configuration this app created. Never modify
+    // the default rclone config or remove anything from remote storage.
+    public func forget() {
+        guard let file = configuration(in: Self.settings) else { return }
+        try? fm.removeItem(at: file)
+        _ = rmdir(file.deletingLastPathComponent().path)
+    }
+
+
     public let remote: String
     public let root: String
     public var directory: String { "Rclone-" + SHA256.hash(data: Data(root.utf8)).map { String(format: "%02x", $0) }.joined() }
@@ -143,7 +217,7 @@ public struct RcloneAccount: Codable, StorageProvider {
     }
 
     public func execute(_ engine: Sync, _ arguments: [String]) throws {
-        try execute(engine, arguments, runner: RcloneRunner())
+        try execute(engine, arguments, runner: RcloneRunner(config: configuration(in: Self.settings)))
     }
 
     func execute(_ engine: Sync, _ arguments: [String], runner: RcloneRunner) throws {
