@@ -224,6 +224,7 @@ public struct Sync {
     public var progress: ((TransferProgress) -> Void)?
     var cloud: SnapshotTransport?
     var directSSD = false
+    var ssdVolume: UUID?
     var capacity: (URL) throws -> UInt64 = { folder in
         let stats = try fm.attributesOfFileSystem(forPath: folder.path)
         guard let free = stats[.systemFreeSize] as? NSNumber else { throw Failure("Cannot check available storage") }
@@ -346,7 +347,8 @@ public struct Sync {
         try repo.child("repository.json").save(identifier)
     }
 
-    private func transfer(_ args: [String]) throws {
+    private func transfer(_ requested: [String]) throws {
+        var args = requested
         let names = media.map { $0.lastPathComponent }.sorted()
         guard Set(names.map { $0.lowercased() }).count == names.count else { throw Failure("Use unique media folder names") }
         let profiles = [traktor3, traktor4].compactMap { $0 }
@@ -372,8 +374,14 @@ public struct Sync {
         // differ in permissions. Staging and active trees still match exactly.
         let cacheFile = state.child("quick-v1.json")
         let meter = progress.map { TransferMeter(sink: $0) }
+        var copier: SSDCopy?
+        func prepareDirectory(_ url: URL) throws {
+            if let copier = copier { try copier.directory(url) }
+            else { try url.make() }
+        }
         func copy(_ source: URL, to destination: URL) throws {
-            if let meter = meter { try meter.copy(source, to: destination) }
+            if let copier = copier { try copier.copy(source, to: destination, meter: meter, checkpoint: checkpoint) }
+            else if let meter = meter { try meter.copy(source, to: destination) }
             else { try fm.copyItem(at: source, to: destination) }
         }
         var lastScan: QuickScan?
@@ -496,6 +504,7 @@ public struct Sync {
         let file = state.child("state.json")
         var device: State = try file.exists() ? file.read() : State(repository: repository, device: UUID())
         guard device.repository == repository else { throw Failure("Different repository") }
+        let record = state.child("ssd-transfer.json")
         let journal = state.child("pending.json")
         let mutex = repo.child("publish.lock")
         let pathsInOrder = roots.map { $0.standardizedFileURL.path }
@@ -511,6 +520,7 @@ public struct Sync {
         func writeJournal(_ transfer: PendingTransfer) throws {
             try journal.save(transfer)
             try flushFile(journal)
+            if ssdVolume != nil { try fm.removeItem(at: record) }
         }
         func commit(_ transfer: PendingTransfer) throws {
             device.receipt = transfer.token
@@ -547,6 +557,11 @@ public struct Sync {
             let pending: PendingTransfer = try journal.read()
             guard pending.repository == repository, pending.paths == pathsInOrder else {
                 throw Failure("Recovery pending. Reconnect the original repository and folders in the same order.", 6)
+            }
+            if ssdVolume != nil, try record.exists() {
+                let job: SSDJob = try record.read()
+                guard job.token == pending.token else { throw Failure("SSD recovery mismatch.", 6) }
+                try fm.removeItem(at: record)
             }
             switch pending.kind {
             case .install:
@@ -634,6 +649,27 @@ public struct Sync {
             return
         }
         try check()
+        var paused: SSDJob?
+        if ssdVolume != nil, try record.exists(), args != ["verify"] {
+            if args == ["forgetSSD"] {
+                try fm.removeItem(at: record)
+                report("Transfer forgotten. Partial files retained.")
+                return
+            }
+            let job: SSDJob = try record.read()
+            guard job.volume == ssdVolume, job.repository == repository, job.head == current,
+                  job.base == device.base, job.paths == pathsInOrder,
+                  job.command == ["push"] || job.command == ["pull"] || job.command == ["restore", job.snapshot.uuidString] else {
+                throw Failure("SSD, folders or version changed. Check the setup before resuming.")
+            }
+            guard args == ["resumeSSD"] || args == job.command else { throw Failure("Resume or forget the interrupted SSD transfer first.") }
+            args = job.command
+            paused = job
+            report("Resuming SSD transfer · checking existing blocks")
+        } else if args == ["resumeSSD"] || args == ["forgetSSD"] {
+            throw Failure("No interrupted SSD transfer.")
+        }
+        if ssdVolume != nil { copier = SSDCopy(resume: paused != nil) }
         if args == ["launch"] && current == nil { throw Failure("Publish the first snapshot before launching.") }
         if args == ["automatic"] && device.base == nil { throw Failure("Sync manually before enabling automatic publication.") }
         if let snapshot = published, device.base == current, device.files != snapshot.files {
@@ -656,6 +692,21 @@ public struct Sync {
             try meter?.inventory(roots)
         }
         let original = try combined(roots, quick: launch && device.base == current ? published : nil)
+        func startCopy(_ command: [String], _ snapshot: Snapshot, _ token: UUID) throws {
+            guard let volume = ssdVolume else { return }
+            let job = SSDJob(volume: volume, repository: repository, token: token, snapshot: snapshot.id,
+                             head: current, base: device.base, paths: pathsInOrder, command: command,
+                             before: original.map(fingerprint), after: snapshot.treeDigest)
+            if let paused = paused {
+                guard paused == job else { throw Failure("SSD transfer no longer matches the original files.") }
+            } else {
+                try record.save(job)
+                try flushFile(record)
+            }
+        }
+        if let paused = paused, paused.before != original.map(fingerprint) {
+            throw Failure("Local files changed since interruption. Check changes before starting a new transfer.")
+        }
         meter?.begin("Comparing local and published versions")
         if args == ["verify"] {
             guard let snapshot = published else { throw Failure("No published snapshot") }
@@ -717,26 +768,30 @@ public struct Sync {
                 }
             }
             if !changed { report("Up to date"); return }
-            let id = UUID(), dir = folder(id)
+            let id = paused?.snapshot ?? UUID()
+            let token = paused?.token ?? UUID()
+            var dir = copier == nil ? folder(id) : repo.child(".RB-Partial-" + id.uuidString)
             let links = references(for: files, parent: published)
             let snapshot = Snapshot(id: id, parent: current, created: Date(), media: names, traktor: versions,
                                     files: files, origins: links.isEmpty ? nil : links, digest: fingerprint(files))
             try checkOrigins(snapshot)
             let delta = files.filter { links[$0.key] == nil }
-            let cost = try storageCost(delta)
+            let fullCost = try storageCost(delta)
+            let cost = try copier?.remaining(fullCost, at: dir) ?? fullCost
             let metadataBytes = UInt64(try JSONEncoder().encode(snapshot).count)
             // A dedicated SSD already has a private, unpublished staging directory.
             // Avoid reserving another copy of the collection on the source Mac.
             try requireSpace([(state, directSSD ? 0 : cost), (state, metadataBytes * 3), (snapshots, cost),
                               (snapshots, metadataBytes)], capacity: capacity)
-            let stage = state.child(id.uuidString)
+            let stage = state.child(UUID().uuidString)
             try check()
             try stage.make()
             defer { try? fm.removeItem(at: stage) }
-            try dir.make()
+            try startCopy(["push"], snapshot, token)
+            try prepareDirectory(dir)
             var publishing = false
             defer {
-                if !publishing, (try? config.read() as UUID) == repository,
+                if copier == nil, !publishing, (try? config.read() as UUID) == repository,
                    (try? dir.child("COMPLETE").exists()) == false {
                     try? fm.removeItem(at: dir)
                 }
@@ -744,7 +799,7 @@ public struct Sync {
             if links.isEmpty {
                 if !media.isEmpty {
                     try stage.child("media").make()
-                    try dir.child("media").make()
+                    try prepareDirectory(dir.child("media"))
                 }
                 if !directSSD {
                     meter?.begin("Staging local files", tree: files)
@@ -796,7 +851,7 @@ public struct Sync {
             try check()
             meter?.begin("Rechecking source checksums", tree: files)
             guard try combined(roots) == files else { throw Failure("Library changed during upload") }
-            let pending = PendingTransfer(kind: .publish, token: UUID(), repository: repository,
+            let pending = PendingTransfer(kind: .publish, token: token, repository: repository,
                                           snapshot: id, paths: pathsInOrder, before: nil, after: files)
             try check()
             meter?.begin("Finalizing snapshot")
@@ -814,6 +869,13 @@ public struct Sync {
                 try check()
                 guard try head.read() as UUID? == current, try config.read() as UUID == repository else { throw conflict }
                 try checkpoint("beforeComplete")
+                if copier != nil {
+                    let final = folder(id)
+                    guard renamex_np(dir.path, final.path, UInt32(RENAME_EXCL)) == 0 else {
+                        throw Failure("Cannot finalize SSD snapshot. Run Status.")
+                    }
+                    dir = final
+                }
                 publishing = true
                 try dir.child("COMPLETE").save(id)
                 try checkpoint("beforeHead")
@@ -856,7 +918,7 @@ public struct Sync {
         if !restore && changed && original != snapshot.files && !(device.base == nil && original?.keys.allSatisfy { roots.map(key).contains($0) } == true) { throw conflict }
         guard (snapshot.media ?? []) == names, (snapshot.traktor ?? []) == versions else { throw Failure("Snapshot folder configuration differs. Restore to a separate matching setup.") }
         try checkOrigins(snapshot)
-        let pending = PendingTransfer(kind: .install, token: UUID(), repository: repository,
+        let pending = PendingTransfer(kind: .install, token: paused?.token ?? UUID(), repository: repository,
                                       snapshot: id, paths: pathsInOrder, before: original, after: snapshot.files)
         let stages = roots.indices.map { pending.backup(roots[$0], index: $0) }
         var unchanged = Set<Int>()
@@ -870,12 +932,14 @@ public struct Sync {
                 reused += entries.values.filter { $0.hash != nil }.count
                 continue
             }
-            storage.append((root.deletingLastPathComponent(), try storageCost(entries)))
+            let cost = try storageCost(entries)
+            storage.append((root.deletingLastPathComponent(), try copier?.remaining(cost, at: stages[i]) ?? cost))
         }
         try requireSpace(storage, capacity: capacity)
+        try startCopy(restore ? ["restore", id.uuidString] : ["pull"], snapshot, pending.token)
         var journalStarted = false
         defer {
-            if !journalStarted && (try? journal.exists()) == false {
+            if copier == nil && !journalStarted && (try? journal.exists()) == false {
                 for stage in stages { try? fm.removeItem(at: stage) }
             }
         }
@@ -906,7 +970,7 @@ public struct Sync {
                 guard let entries = part(snapshot.files, roots[i]), entries[""]?.hash == nil else {
                     throw Failure("Invalid root in manifest")
                 }
-                try stages[i].make()
+                try prepareDirectory(stages[i])
                 for (relative, entry) in entries where entry.hash == nil && !relative.isEmpty {
                     let child = try checkedPath(String(relative.dropFirst()), below: stages[i])
                     try fm.createDirectory(at: child, withIntermediateDirectories: true)

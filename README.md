@@ -54,6 +54,10 @@ Keep an independent backup and quit rekordbox and Traktor on both Macs. Use a wr
 4. **Pull** into empty destinations. If you already have different local data, **Import latest…** replaces all selected folders after confirmation and retains the old folders as adjacent `RB-Backup-*` copies. This is a replacement, not a database merge. Check every destination and allow space for the incoming copy. Run **Verify** and check a playlist, cues and audio playback.
 5. After prep, close both apps and **Publish** on the Studio Mac before ejecting. **Pull** on the Gig Mac. Optionally enable **Sync on connect** on each Mac after the first successful manual sync. It can publish or pull and waits for DJ apps to close. Conflicts require manual review.
 
+**After a disconnect during copying** (0.2.2 and later), reconnect the original SSD to the same Mac, open RB Sync and close both DJ apps. Publish, Pull and confirmed imports resume automatically even with **Sync on connect** off. RB Sync rechecks the local files and repository version, compares existing 1 MiB blocks and rewrites missing or damaged blocks. Verification can still take time. If the interruption happened during the final commit, use **Status** and follow the recovery instructions.
+
+Use **Resume** to retry manually. If the folders or version changed, review both copies first. **Forget…** clears the local request and leaves partial files on disk. Keep backups until you have verified the result.
+
 RB Sync matches the disk by volume UUID, relative path and repository ID. **Previous storage** returns to the previous target. SSD and NAS have independent histories and sync state, while both use the same local DJ folders. Changes imported from one target will appear as local edits to the other. The SSD mode has automated tests using simulated disks. Physical ejection and reconnect still need hardware testing.
 
 ## rclone · Beta

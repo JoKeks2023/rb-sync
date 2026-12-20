@@ -29,7 +29,11 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var progress: TransferProgress?
     @Published var busy = false {
         didSet {
-            if !busy { progress = nil }
+            if !busy {
+                progress = nil
+                pendingSSD = ssd != nil && ExternalSSD.interrupted(activeState)
+                if pendingSSD && diskName == nil { message = "Transfer paused. Reconnect the original SSD to resume." }
+            }
             updateStatusIcon()
         }
     }
@@ -64,6 +68,18 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         didSet { defaults.set(syncOnConnect, forKey: "syncOnConnect") }
     }
     private var diskCheck = UUID()
+    @Published var pendingSSD = false
+    private var waitingForResume = false
+
+    func forgetSSD() {
+        let alert = NSAlert()
+        alert.messageText = "Forget the interrupted transfer?"
+        alert.informativeText = "Partial files stay on disk. A new transfer will start from scratch. Published versions and local libraries are unchanged."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Forget")
+        if alert.runModal() == .alertSecondButtonReturn { run("forgetSSD") }
+    }
+
     private var waitingForDiskSync = false
 
     func selectSSD() {
@@ -89,6 +105,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
             probeID = UUID()
             probing = false
             defaults.set(try JSONEncoder().encode(device), forKey: "externalSSD")
+            diskName = nil
             ssd = device
             save()
             refreshDisk()
@@ -106,12 +123,23 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         defaults.removeObject(forKey: "externalSSD")
         diskCheck = UUID()
         diskName = nil
+        waitingForResume = false
+        pendingSSD = false
         ssd = nil
         save()
         if share == nil { discover() } else { refreshConnection() }
     }
 
-    @objc func refreshDisk() {
+    @objc func diskEvent(_ notification: Notification) {
+        if notification.name == NSWorkspace.didUnmountNotification,
+           let url = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL,
+           url.lastPathComponent == diskName {
+            diskName = nil
+        }
+        refreshDisk()
+    }
+
+    func refreshDisk() {
         guard let device = ssd else { return }
         let token = UUID()
         diskCheck = token
@@ -124,8 +152,16 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                 if self.message == "Checking external SSD…" {
                     self.message = self.diskName == nil ? "Connect the original SSD." : "SSD connected."
                 }
+                self.pendingSSD = ExternalSSD.interrupted(self.activeState)
                 if self.diskName == nil {
+                    self.waitingForResume = false
+                    if self.pendingSSD { self.message = "Transfer paused. Reconnect the original SSD to resume." }
                     self.waitingForDiskSync = false
+                } else if previous == nil && self.pendingSSD {
+                    self.waitingForResume = true
+                    self.waitingForDiskSync = false
+                    self.message = "SSD transfer waiting for DJ apps to close."
+                    self.tick()
                 } else if previous == nil && self.syncOnConnect && !self.busy {
                     self.waitingForDiskSync = true
                     self.tick()
@@ -469,7 +505,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         }
         network.start(queue: DispatchQueue(label: "com.jokeks2023.rbsync.network"))
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
-            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshDisk), name: name, object: nil)
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(diskEvent(_:)), name: name, object: nil)
         }
         if ssd != nil { refreshDisk(); message = "Checking external SSD…" }
         else if share == nil { discover() } else { refreshConnection() }
@@ -580,10 +616,17 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
 
     func tick() {
         if Date() >= nextProbe, share != nil { refreshConnection() }
-        if ssd != nil && diskName == nil { return }
+        if ssd != nil && diskName == nil {
+            if pendingSSD { refreshDisk() }
+            return
+        }
         guard (ssd != nil || rclone == nil), ready, NSApp.modalWindow == nil else { return }
         let running = NSWorkspace.shared.runningApplications.contains { app in
             [app.bundleIdentifier, app.localizedName, app.executableURL?.path].compactMap { $0 }.contains(where: isDJProcess)
+        }
+        if ssd != nil && pendingSSD {
+            if waitingForResume && !running { run("resumeSSD") }
+            return
         }
         if waitingForDiskSync && syncOnConnect && ssd != nil && !running {
             waitingForDiskSync = false
@@ -690,7 +733,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
             guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
         if command == "restore" { automatic = false; syncOnConnect = false }
-        if ssd != nil { waitingForDiskSync = false }
+        if ssd != nil { waitingForDiskSync = false; waitingForResume = false }
         busy = true
         failed = false
         if folderMode, share != nil {
@@ -1196,10 +1239,15 @@ struct Dashboard: View {
                     libraryList
                     if model.ssd != nil {
                         HStack {
-                            Toggle("Sync on connect", isOn: $model.syncOnConnect)
-                                .help("After a manual sync, sync both ways when the disk connects and the DJ apps are closed.")
-                            Spacer()
-                            Toggle("Auto-publish on quit and at 03:00", isOn: $model.automatic)
+                            if model.pendingSSD {
+                                Button("Resume") { model.run("resumeSSD") }.disabled(model.diskName == nil)
+                                Button("Forget…") { model.forgetSSD() }.disabled(model.diskName == nil)
+                            } else {
+                                Toggle("Sync on connect", isOn: $model.syncOnConnect)
+                                    .help("After a manual sync, sync both ways when the disk connects and the DJ apps are closed.")
+                                Spacer()
+                                Toggle("Auto-publish on quit and at 03:00", isOn: $model.automatic)
+                            }
                         }
                     } else if model.rclone != nil {
                         Text("rclone beta · Publish manually from one Mac at a time.").foregroundColor(Graphite.amber)

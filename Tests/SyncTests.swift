@@ -938,6 +938,103 @@ extension SyncTests {
 }
 
 extension SyncTests {
+    func testSSDResumeFirstPublishAndConfirmedRestore() throws {
+        try fixture { gig, studio in
+            let folder = gig.repo.deletingLastPathComponent().child("SSD")
+            try folder.make()
+            let disk = ExternalSSD(volume: UUID(), path: ["SSD"], repository: UUID())
+            try Sync.initializeRepository(folder, identifier: disk.repository)
+            func endpoint(_ source: Sync) -> Sync {
+                Sync(repo: source.repo, local: source.local, state: source.state.child(disk.directory),
+                     media: source.media, report: { _ in }, check: {})
+            }
+            var a = endpoint(gig), b = endpoint(studio)
+            a.checkpoint = { if $0 == "ssdBlockWritten" { throw Failure("Simulated unplug") } }
+            XCTAssertThrowsError(try disk.transfer(a, ["push"], folder: folder))
+            let head = folder.child("HEAD.json")
+            XCTAssertNil(try head.read() as UUID?)
+            try disk.transfer(endpoint(gig), ["onMount"], folder: folder)
+            let first: UUID = try head.read()
+            b.checkpoint = a.checkpoint
+            XCTAssertThrowsError(try disk.transfer(b, ["restore", first.uuidString], folder: folder))
+            XCTAssertTrue(ExternalSSD.interrupted(b.state))
+            try assertVersion(studio, 1)
+            try disk.transfer(endpoint(studio), ["onMount"], folder: folder)
+            try assertVersion(studio, 2)
+            try writeVersion(studio, 3)
+            XCTAssertThrowsError(try disk.transfer(b, ["push"], folder: folder))
+            try writeVersion(gig, 4)
+            try disk.transfer(endpoint(gig), ["push"], folder: folder)
+            XCTAssertThrowsError(try disk.transfer(endpoint(studio), ["onMount"], folder: folder))
+            try assertVersion(studio, 3)
+            try disk.transfer(endpoint(studio), ["forgetSSD"], folder: folder)
+            XCTAssertFalse(ExternalSSD.interrupted(b.state))
+            try disk.transfer(endpoint(gig), ["verify"], folder: folder)
+        }
+    }
+
+    func testSSDResumeDeltaAndPullAfterDisconnect() throws {
+        try fixture { gig, studio in
+            let repo = gig.repo
+            let disk = ExternalSSD(volume: UUID(), path: [], repository: try repo.child("repository.json").read())
+            let head: UUID = try repo.child("HEAD.json").read()
+            let bytes = Data(repeating: 42, count: 4 * 1024 * 1024 + 17)
+            let song = gig.media[0].child("song.wav")
+            try bytes.write(to: song)
+            try Data([1]).write(to: gig.local.child("master.db"))
+            let remounted = repo.deletingLastPathComponent().child("Reconnected")
+            var writer = gig, blocks = 0
+            writer.checkpoint = { event in
+                if event == "ssdBlockWritten" {
+                    blocks += 1
+                    if blocks == 3 {
+                        try fm.moveItem(at: repo, to: remounted)
+                        throw Failure("Simulated unplug")
+                    }
+                }
+            }
+            XCTAssertThrowsError(try disk.transfer(writer, ["push"], folder: repo))
+            XCTAssertEqual(blocks, 3)
+            XCTAssertEqual(try remounted.child("HEAD.json").read() as UUID, head)
+            let job: SSDJob = try gig.state.child("ssd-transfer.json").read()
+            let partial = remounted.child(".RB-Partial-" + job.snapshot.uuidString).child("media/Tracks/song.wav")
+            let handle = try FileHandle(forWritingTo: partial)
+            try handle.write(contentsOf: Data([0]))
+            try handle.close()
+            let wrong = ExternalSSD(volume: UUID(), path: [], repository: disk.repository)
+            XCTAssertThrowsError(try wrong.transfer(gig, ["onMount"], folder: remounted))
+            try Data([3]).write(to: song)
+            XCTAssertThrowsError(try disk.transfer(gig, ["onMount"], folder: remounted))
+            try bytes.write(to: song)
+            var resumed = gig, reused = 0, written = 0
+            resumed.checkpoint = { event in
+                if event == "ssdBlockReused" { reused += 1 }
+                if event == "ssdBlockWritten" { written += 1 }
+            }
+            try disk.transfer(resumed, ["onMount"], folder: remounted)
+            XCTAssertEqual(reused, 2)
+            XCTAssertEqual(written, 3)
+            XCTAssertFalse(ExternalSSD.interrupted(gig.state))
+            var reader = studio
+            blocks = 0
+            reader.checkpoint = { event in
+                if event == "ssdBlockWritten" {
+                    blocks += 1
+                    if blocks == 2 { throw Failure("Simulated power loss") }
+                }
+            }
+            XCTAssertThrowsError(try disk.transfer(reader, ["pull"], folder: remounted))
+            try assertVersion(studio, 1)
+            reader.checkpoint = resumed.checkpoint
+            reused = 0
+            try disk.transfer(reader, ["onMount"], folder: remounted)
+            XCTAssertEqual(reused, 2)
+            XCTAssertEqual(try Data(contentsOf: studio.media[0].child("song.wav")), bytes)
+            XCTAssertFalse(ExternalSSD.interrupted(studio.state))
+            try disk.transfer(studio, ["verify"], folder: remounted)
+        }
+    }
+
     func testSSDIdentityAndRemount() throws {
         try fixture { a, _ in
             let root = a.repo.deletingLastPathComponent()

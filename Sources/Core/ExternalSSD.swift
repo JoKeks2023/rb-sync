@@ -82,6 +82,10 @@ public struct ExternalSSD: Codable, StorageProvider {
         var sync = engine
         sync.repo = folder
         sync.directSSD = true
+        sync.ssdVolume = volume
+        if arguments == ["onMount"], Self.interrupted(engine.state) {
+            return try sync.execute(["resumeSSD"])
+        }
         if arguments == ["onMount"] {
             guard try engine.state.child("state.json").exists(),
                   !(try engine.state.child("pending.json").exists()) else {
@@ -93,5 +97,116 @@ public struct ExternalSSD: Codable, StorageProvider {
         } else {
             try sync.execute(arguments)
         }
+    }
+}
+
+extension ExternalSSD {
+    public static func interrupted(_ state: URL) -> Bool {
+        fm.fileExists(atPath: state.child("ssd-transfer.json").path)
+    }
+}
+
+struct SSDJob: Codable, Equatable {
+    let volume, repository, token, snapshot: UUID
+    let head, base: UUID?
+    let paths, command: [String]
+    let before: String?
+    let after: String
+}
+
+// The length of a partial file is only a hint. Compare every existing block
+// to the source before trusting it, including the last, possibly torn write.
+final class SSDCopy {
+    private let size = 1024 * 1024
+    private let input, prior: UnsafeMutableRawPointer
+    let resume: Bool
+    init(resume: Bool) {
+        self.resume = resume
+        input = .allocate(byteCount: size, alignment: 16)
+        prior = .allocate(byteCount: size, alignment: 16)
+    }
+    deinit { input.deallocate(); prior.deallocate() }
+
+    func directory(_ url: URL) throws {
+        if resume, try url.exists() {
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else {
+                throw Failure("Invalid SSD staging directory.")
+            }
+        } else { try url.make() }
+    }
+
+    func remaining(_ cost: UInt64, at url: URL) throws -> UInt64 {
+        guard resume, try url.exists() else { return cost }
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { throw error() }
+        if info.st_mode & S_IFMT == S_IFDIR {
+            var left = cost
+            for name in try fm.contentsOfDirectory(atPath: url.path) {
+                left = try remaining(left, at: url.child(name))
+            }
+            return left
+        }
+        let allocated = min(UInt64(info.st_size), UInt64(info.st_blocks) * 512)
+        return cost - min(cost, allocated)
+    }
+
+    private func error() -> NSError { NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+
+    func copy(_ source: URL, to target: URL, meter: TransferMeter?, checkpoint: (String) throws -> Void) throws {
+        var info = stat()
+        guard lstat(source.path, &info) == 0 else { throw error() }
+        if info.st_mode & S_IFMT == S_IFDIR {
+            try directory(target)
+            for name in try fm.contentsOfDirectory(atPath: source.path) {
+                try autoreleasepool {
+                    try copy(source.child(name), to: target.child(name), meter: meter, checkpoint: checkpoint)
+                }
+            }
+            guard copyfile(source.path, target.path, nil, copyfile_flags_t(COPYFILE_METADATA | COPYFILE_NOFOLLOW)) == 0 else { throw error() }
+            return
+        }
+        guard info.st_mode & S_IFMT == S_IFREG else { throw Failure("Unsupported SSD source.") }
+        let src = open(source.path, O_RDONLY | O_NOFOLLOW)
+        guard src >= 0 else { throw error() }
+        defer { close(src) }
+        let existing = try resume && target.exists()
+        let dst = open(target.path, O_RDWR | O_NOFOLLOW | O_NONBLOCK | (existing ? 0 : O_CREAT | O_EXCL), 0o600)
+        guard dst >= 0 else { throw error() }
+        defer { close(dst) }
+        var partial = stat()
+        guard fstat(dst, &partial) == 0, partial.st_mode & S_IFMT == S_IFREG,
+              partial.st_nlink == 1, partial.st_size <= info.st_size,
+              partial.st_dev != info.st_dev || partial.st_ino != info.st_ino else {
+            throw Failure("Unsafe SSD partial file. Check the destination.")
+        }
+        var offset: off_t = 0
+        while offset < info.st_size {
+            let count = min(size, Int(info.st_size - offset))
+            func transferBytes(_ fd: Int32, _ buffer: UnsafeMutableRawPointer, write: Bool = false) throws {
+                var done = 0
+                while done < count {
+                    let pos = offset + off_t(done)
+                    let n = write ? pwrite(fd, buffer + done, count - done, pos) : pread(fd, buffer + done, count - done, pos)
+                    if n < 0 && errno == EINTR { continue }
+                    if n < 0 { throw error() }
+                    guard n > 0 else { throw Failure("SSD transfer interrupted.") }
+                    done += n
+                }
+            }
+            try transferBytes(src, input)
+            let complete = offset + off_t(count) <= partial.st_size
+            if complete { try transferBytes(dst, prior) }
+            if complete && memcmp(input, prior, count) == 0 {
+                try checkpoint("ssdBlockReused")
+            } else {
+                try transferBytes(dst, input, write: true)
+                try checkpoint("ssdBlockWritten")
+            }
+            offset += off_t(count)
+            meter?.add(UInt64(count))
+        }
+        guard fcopyfile(src, dst, nil, copyfile_flags_t(COPYFILE_METADATA)) == 0 else { throw error() }
+        meter?.file()
     }
 }
