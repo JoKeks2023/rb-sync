@@ -519,3 +519,44 @@ extension SyncTests {
         }
     }
 }
+
+extension SyncTests {
+    func testQuickLaunchInvalidation() throws {
+        try fixture { _, second in
+            var b = second
+            var message = ""
+            b.report = { message = $0 }
+            b.replayChanges = { _, _ in [] }
+            try b.execute(["launch"])
+            XCTAssertTrue(message.contains("2 cached"), message)
+            let song = b.media[0].child("song.wav")
+            b.replayChanges = { _, _ in [song.path] }
+            try b.execute(["launch"])
+            XCTAssertTrue(message.contains("1 cached"), message)
+            b.replayChanges = { _, _ in nil }
+            try b.execute(["launch"])
+            XCTAssertTrue(message.contains("0 cached"), message)
+            try Data([0]).write(to: b.state.child("quick-v1.json"))
+            b.replayChanges = { _, _ in [] }
+            try b.execute(["launch"])
+            XCTAssertTrue(message.contains("0 cached"), message)
+            let time = try fm.attributesOfItem(atPath: song.path)[.modificationDate] as! Date
+            try Data([3]).write(to: song)
+            try fm.setAttributes([.modificationDate: time], ofItemAtPath: song.path)
+            try b.execute(["launch"])
+            XCTAssertEqual(message, "Local changes pending")
+            XCTAssertThrowsError(try b.execute(["verify"]))
+        }
+    }
+
+    func testNewHeadSkipsQuickScan() throws {
+        try fixture { a, second in
+            var b = second
+            b.replayChanges = { _, _ in XCTFail("Unexpected cache lookup"); return [] }
+            try b.execute(["verify"])
+            try a.execute(["push"])
+            try b.execute(["launch"])
+            try assertVersion(b, 2)
+        }
+    }
+}

@@ -5,6 +5,8 @@
 	};
 	objectVersion = 56;
 	objects = {
+        000000000000000000000080 = { isa = PBXFileReference; path = "Sources/Core/QuickScan.swift"; sourceTree = "<group>"; lastKnownFileType = "sourcecode.swift"; };
+        000000000000000000000081 = { isa = PBXBuildFile; fileRef = 000000000000000000000080; };
 		000000000000000000000001 = {
 			isa = XCBuildConfiguration;
 			name = Debug;
@@ -85,7 +87,7 @@
 		00000000000000000000000A = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (000000000000000000000008, 000000000000000000000009, );
+			files = (000000000000000000000008, 000000000000000000000009, 000000000000000000000081, );
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		00000000000000000000000B = {
@@ -776,7 +778,7 @@
 		00000000000000000000006B = {
 			isa = PBXGroup;
 			name = "Sources/Core";
-			children = (000000000000000000000006, 000000000000000000000007, );
+			children = (000000000000000000000006, 000000000000000000000007, 000000000000000000000080, );
 			sourceTree = "<group>";
 		};
 		00000000000000000000006C = {

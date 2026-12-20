@@ -60,6 +60,12 @@ Use separate folders that do not contain one another. Keep **absolute track path
 
 Before switching back, check a familiar playlist, play a track, inspect a hot cue and verify the beatgrid. Then close the DJ apps, publish from the second Mac and pull on the first.
 
+## Quick Sync before launch
+
+**Pull & Open** and the Dock launchers automatically reuse SHA-256 checksums when this Mac is already on the published version. RB Sync lists the local folders, checks file metadata and asks macOS for changes since the last scan. New or flagged files are read again. A new version, missing cache or unreliable event history triggers a full local scan.
+
+An unchanged launch leaves the NAS receipt untouched. The timestamp under **Status** still reflects the last confirmation. Use **Verify** on each Mac for a fresh byte-by-byte checksum audit, especially before a gig. Quick Sync cannot detect silent corruption that leaves file metadata and events unchanged.
+
 ## Dock launchers
 
 Keep the four apps together. Click **Dock Apps…** in RB Sync and drag the launchers you use to the Dock.

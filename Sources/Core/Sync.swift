@@ -229,6 +229,7 @@ public struct Sync {
     var translatesPermissions: (URL) throws -> Bool = { folder in
         try folder.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal == false
     }
+    var replayChanges: ([URL], UInt64) -> Set<String>? = EventReplay.changes
     var checkpoint: (String) throws -> Void = { _ in }
 
     let repo, local, state: URL
@@ -252,19 +253,25 @@ public struct Sync {
         self.check = check
     }
 
-    func scan(_ root: URL) throws -> Tree {
+    func scan(_ root: URL, pass: QuickScan? = nil, prefix: String = "", baseline: Tree? = nil) throws -> Tree {
         var tree = Tree()
         func visit(_ url: URL, _ key: String) throws {
-            let attrs = try fm.attributesOfItem(atPath: url.path)
-            let mode = (attrs[.posixPermissions] as! NSNumber).intValue
+            var info = stat()
+            guard lstat(url.path, &info) == 0 else { throw Failure("Cannot read an entry. Check file access and mounts.") }
+            let mode = Int(info.st_mode & 0o7777)
             guard tree[key] == nil else { throw Failure("Ambiguous path") }
-            switch attrs[.type] as? FileAttributeType {
-            case .typeDirectory:
+            switch info.st_mode & S_IFMT {
+            case S_IFDIR:
                 tree[key] = Entry(mode: mode, size: 0, hash: nil)
                 for name in try fm.contentsOfDirectory(atPath: url.path) {
                     try visit(url.child(name), key + "/" + name)
                 }
-            case .typeRegular:
+            case S_IFREG:
+                let stamp = FileStamp(info)
+                if let hit = pass?.reuse(url.path, stamp: stamp, entry: baseline?[prefix + key]) {
+                    tree[key] = hit
+                    return
+                }
                 let handle = try FileHandle(forReadingFrom: url)
                 defer { try? handle.close() }
                 var hash = SHA256()
@@ -272,6 +279,12 @@ public struct Sync {
                 while let data = try handle.read(upToCount: 1048576), !data.isEmpty {
                     hash.update(data: data)
                     size += UInt64(data.count)
+                }
+                if pass != nil {
+                    var after = stat()
+                    guard lstat(url.path, &after) == 0, FileStamp(after) == stamp, size == stamp.size else {
+                        throw Failure("A file changed during hashing. Retry with DJ apps closed.")
+                    }
                 }
                 tree[key] = Entry(mode: mode, size: size, hash: Data(hash.finalize()).base64EncodedString())
             default: throw Failure("Unsupported file or link")
@@ -313,13 +326,6 @@ public struct Sync {
         }
         let versions = profiles.map(key)
         func stored(_ dir: URL, _ url: URL) -> URL { dir.child(url == local ? "library" : key(url)) }
-        func combined(_ locations: [URL]) throws -> Tree? {
-            var result = Tree()
-            for (root, path) in zip(roots, locations) where try path.exists() {
-                for (relative, entry) in try scan(path) { result[key(root) + relative] = entry }
-            }
-            return result.isEmpty ? nil : result
-        }
         let paths = ([repo, state] + roots).map { $0.standardizedFileURL.resolvingSymlinksInPath().path.lowercased() + "/" }
         guard !paths.contains("//") else { throw Failure("Cannot sync filesystem root") }
         for path in paths where paths.filter({ $0.hasPrefix(path) }).count != 1 {
@@ -327,8 +333,30 @@ public struct Sync {
         }
         guard try repo.exists() else { throw Failure("Repository unavailable. Local library may be stale.") }
         let network = try translatesPermissions(repo)
+        let config = repo.child("repository.json"), head = repo.child("HEAD.json")
+        let repository: UUID = args == ["init"] ? UUID() : try config.read()
         // A share may synthesize every file mode. Only the transport tree can
         // differ in permissions. Staging and active trees still match exactly.
+        let cacheFile = state.child("quick-v1.json")
+        var lastScan: QuickScan?
+        func combined(_ locations: [URL], quick: Snapshot? = nil) throws -> Tree? {
+            let pass = locations == roots ? QuickScan() : nil
+            if let pass = pass {
+                lastScan = pass
+                if let quick = quick {
+                    pass.prepare(file: cacheFile, repository: repository, snapshot: quick.id,
+                                 roots: roots, replay: replayChanges)
+                }
+            }
+            var result = Tree()
+            for (root, path) in zip(roots, locations) where try path.exists() {
+                let prefix = key(root)
+                for (relative, entry) in try scan(path, pass: pass, prefix: prefix, baseline: quick?.files) {
+                    result[prefix + relative] = entry
+                }
+            }
+            return result.isEmpty ? nil : result
+        }
         func verifiedRemote(_ paths: [URL], _ expected: Tree) throws -> Bool {
             guard let actual = try combined(paths), actual.count == expected.count else { return false }
             if !network { return actual == expected }
@@ -353,17 +381,15 @@ public struct Sync {
             }
             try fm.setAttributes([.posixPermissions: entry.mode], ofItemAtPath: path.path)
         }
-        let config = repo.child("repository.json"), head = repo.child("HEAD.json")
         let snapshots = repo.child("snapshots")
         if args == ["init"] {
             guard try fm.contentsOfDirectory(atPath: repo.path).isEmpty else { throw Failure("Select an empty repository directory") }
             try snapshots.make()
             try head.save(nil as UUID?)
-            try config.save(UUID())
+            try config.save(repository)
             report("Repository initialized")
             return
         }
-        let repository: UUID = try config.read()
         let current: UUID? = try head.read()
         func folder(_ id: UUID) -> URL { snapshots.child(id.uuidString) }
         func manifest(_ id: UUID) throws -> Snapshot {
@@ -553,6 +579,7 @@ public struct Sync {
             return lines.joined(separator: "\n")
         }
         func finish(_ snapshot: Snapshot, _ message: String) {
+            lastScan?.persist(file: cacheFile, repository: repository, snapshot: snapshot.id, roots: roots)
             do {
                 try confirm(snapshot, matches: true)
                 report(message)
@@ -583,7 +610,10 @@ public struct Sync {
         if (published?.media ?? names) != names {
             throw Failure("Media folder names must match the published setup. Use a new repository and state to change the set.")
         }
-        let original = try combined(roots)
+        // Only a launch at the same HEAD can use cached local checksums.
+        // Never allow cache hits to authorize publication, recovery or a swap.
+        let launch = args == ["launch"]
+        let original = try combined(roots, quick: launch && device.base == current ? published : nil)
         if args == ["verify"] {
             guard let snapshot = published else { throw Failure("No published snapshot") }
             guard original == snapshot.files else {
@@ -600,6 +630,7 @@ public struct Sync {
             try check()
             guard try head.read() as UUID? == current, try config.read() as UUID == repository,
                   try combined(roots) == original else { throw Failure("Setup changed during verification. Retry.", 7) }
+            lastScan?.persist(file: cacheFile, repository: repository, snapshot: snapshot.id, roots: roots)
             try confirm(snapshot, matches: true, audit: true)
             report("Local and NAS checks passed · " + (try summary(snapshot)))
             return
@@ -617,7 +648,12 @@ public struct Sync {
         let conflict = Failure("Conflict. Back up local changes and use restore <id> to explicitly select a snapshot.", 4)
         if let snapshot = published, !behind && !restore && original == snapshot.files {
             guard try head.read() as UUID? == current else { throw conflict }
-            finish(snapshot, "Up to date · SHA-256 matched · 0 files transferred")
+            if launch {
+                lastScan?.persist(file: cacheFile, repository: repository, snapshot: snapshot.id, roots: roots)
+                report("Quick Sync · \(lastScan?.hits ?? 0) cached · 0 files transferred")
+            } else {
+                finish(snapshot, "Up to date · SHA-256 matched · 0 files transferred")
+            }
             return
         }
         if let snapshot = published, changed && original != snapshot.files && (behind || args == ["pull"] || args == ["launch"]) {
