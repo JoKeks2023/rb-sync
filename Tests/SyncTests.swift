@@ -1029,3 +1029,66 @@ extension SyncTests {
         }
     }
 }
+
+extension SyncTests {
+    func testProgressThroughSSDCopyAndPull() throws {
+        let temp = fm.temporaryDirectory.child(UUID().uuidString)
+        try temp.make()
+        defer { try? fm.removeItem(at: temp) }
+        let folder = temp.child("Repository")
+        try folder.make()
+        var a = Sync(repo: folder, local: temp.child("A"), state: temp.child("sa"), check: {})
+        try a.execute(["init"])
+        try a.local.make()
+        try a.local.child("Subfolder").make()
+        let bytes = Data(repeating: 3, count: 3500000)
+        try bytes.write(to: a.local.child("Subfolder/song"))
+        try Data([1]).write(to: a.local.child("master.db"))
+        var events = [TransferProgress]()
+        a.progress = { events.append($0) }
+        a.directSSD = true
+        try a.execute(["push"])
+        for phase in ["Calculating local SHA-256 checksums", "Copying to SSD", "Verifying SSD checksums", "Rechecking source checksums"] {
+            let item = try XCTUnwrap(events.last(where: { $0.phase == phase }), phase)
+            XCTAssertEqual(item.files, 2, phase)
+            XCTAssertEqual(item.bytes, 3500001, phase)
+            XCTAssertEqual(item.fraction, 1, phase)
+        }
+        var b = Sync(repo: folder, local: temp.child("B"), state: temp.child("sb"), check: {})
+        b.progress = a.progress
+        try b.execute(["pull"])
+        XCTAssertEqual(try Data(contentsOf: b.local.child("Subfolder/song")), bytes)
+        try b.execute(["verify"])
+        try Data([9]).write(to: a.local.child("master.db"))
+        try a.execute(["push"])
+        try b.execute(["pull"])
+        XCTAssertEqual(try Data(contentsOf: b.local.child("master.db")), Data([9]))
+    }
+}
+
+extension SyncTests {
+    func testMeterTimeAndCache() throws {
+        var clock = 0.0
+        var output = [TransferProgress]()
+        let meter = TransferMeter(sink: { output.append($0) }, now: { clock })
+        let entry = Entry(mode: 0o600, size: 400, hash: "test")
+        meter.begin("Check", tree: ["a": entry, "b": entry])
+        XCTAssertNil(output.last?.remaining)
+        meter.file(cachedSize: 400)
+        clock = 2
+        meter.add(100)
+        let partial = try XCTUnwrap(output.last)
+        XCTAssertEqual(partial.fraction, 0.625)
+        XCTAssertEqual(partial.remaining, 6)
+        XCTAssertEqual(partial.bytesPerSecond, 50)
+        XCTAssertEqual(partial.cached, 1)
+        meter.add(300)
+        meter.file()
+        XCTAssertEqual(output.last?.fraction, 1)
+        XCTAssertNil(output.last?.remaining)
+        meter.begin("Empty", tree: ["empty": Entry(mode: 0o600, size: 0, hash: "test")])
+        XCTAssertEqual(output.last?.fraction, 0)
+        meter.file()
+        XCTAssertEqual(output.last?.fraction, 1)
+    }
+}

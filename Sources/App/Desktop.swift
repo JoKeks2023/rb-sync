@@ -26,7 +26,13 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var t3 = UserDefaults.standard.string(forKey: "t3") ?? ""
     @Published var t4 = UserDefaults.standard.string(forKey: "t4") ?? ""
     @Published var folders = UserDefaults.standard.stringArray(forKey: "media") ?? []
-    @Published var busy = false { didSet { updateStatusIcon() } }
+    @Published var progress: TransferProgress?
+    @Published var busy = false {
+        didSet {
+            if !busy { progress = nil }
+            updateStatusIcon()
+        }
+    }
     @Published var message = "Choose a shared folder to get started." {
         didSet { item?.button?.toolTip = message }
     }
@@ -713,7 +719,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         else if let remote = rclone { provider = remote }
         else if let account = cloud { provider = account.provider() }
         else { provider = FolderStorage() }
-        let engine = Sync(repo: folderMode ? URL(fileURLWithPath: repo, isDirectory: true) : activeState, local: URL(fileURLWithPath: library),
+        var engine = Sync(repo: folderMode ? URL(fileURLWithPath: repo, isDirectory: true) : activeState, local: URL(fileURLWithPath: library),
                           state: activeState,
                           media: folders.map { URL(fileURLWithPath: $0) },
                           traktor3: t3.isEmpty ? nil : URL(fileURLWithPath: t3),
@@ -723,15 +729,24 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                 else { self.message = line }
             }
         })
+        engine.progress = { update in
+            DispatchQueue.main.async {
+                self.progress = update
+                let percent = update.fraction.map { " · " + String(Int(100 * $0)) + "%" } ?? ""
+                self.item.button?.toolTip = update.phase + percent
+            }
+        }
+        let operation = engine
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 if let identity = offline {
-                    try engine.checkOffline(repository: identity)
+                    try operation.checkOffline(repository: identity)
                 } else {
-                    try provider.execute(engine, [command] + (id.map { [$0] } ?? []))
+                    try provider.execute(operation, [command] + (id.map { [$0] } ?? []))
                 }
-                if opening != nil { try engine.check() }
+                if opening != nil { try operation.check() }
                 DispatchQueue.main.async {
+                    self.progress = nil
                     if offline == nil, self.share?.identity == nil { self.discover() }
                     if ["push", "sync", "automatic"].contains(command) { self.defaults.removeObject(forKey: "queuedPublish") }
                     if let target = opening {
@@ -930,6 +945,59 @@ private struct RemoteSetup: View {
         .font(.system(size: 12)).controlSize(.small)
         .padding(18).frame(width: 415).fixedSize(horizontal: false, vertical: true)
         .interactiveDismissDisabled(model.busy)
+    }
+}
+
+private struct SyncProgressView: View {
+    let value: TransferProgress
+
+    private func size(_ bytes: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+    }
+
+    private var estimate: String {
+        guard let seconds = value.remaining else {
+            if value.fraction == 1 { return "Step complete" }
+            return value.fraction == nil ? "" : "Estimating time…"
+        }
+        let minutes = Int(min(seconds / 60, 999999))
+        if minutes >= 60 { return "≈ \(minutes / 60) h \(minutes % 60) min left in step" }
+        if minutes > 0 { return "≈ \(minutes) min left in step" }
+        return "≈ \(max(1, Int(seconds.rounded(.up)))) s left in step"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(value.phase).fontWeight(.semibold)
+                Spacer()
+                Text(estimate).foregroundColor(Graphite.muted)
+                if let fraction = value.fraction {
+                    Text("\(Int(fraction * 100))%").foregroundColor(Graphite.amber).bold()
+                }
+            }
+            if let fraction = value.fraction {
+                ProgressView(value: fraction).tint(Graphite.amber)
+            } else {
+                ProgressView().progressViewStyle(.linear)
+            }
+            HStack {
+                if value.totalFiles > 0 {
+                    Text("\(value.files) / \(value.totalFiles) files")
+                    Text("·  " + size(value.bytes) + " / " + size(value.totalBytes))
+                } else if value.files > 0 {
+                    Text("\(value.files) files · " + size(value.bytes))
+                }
+                Spacer()
+                if value.cached > 0 { Text("\(value.cached) cached") }
+                if value.bytesPerSecond > 0 && value.totalFiles > 0 {
+                    Text(size(UInt64(value.bytesPerSecond)) + "/s")
+                }
+            }.foregroundColor(Graphite.muted)
+        }
+        .font(.system(size: 11)).monospacedDigit()
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -1141,14 +1209,20 @@ struct Dashboard: View {
                 }.padding(8)
             }.disabled(model.busy)
             Graphite.line.frame(height: 1)
-            HStack(spacing: 7) {
-                if model.busy { ProgressView().controlSize(.small) }
-                else { Image(systemName: model.failed ? "exclamationmark.triangle.fill" : "info.circle").foregroundColor(Graphite.amber) }
-                Text(model.message).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled).help(model.message)
+            Group {
+                if model.busy, let progress = model.progress {
+                    SyncProgressView(value: progress)
+                } else {
+                    HStack(spacing: 7) {
+                        if model.busy { ProgressView().controlSize(.small) }
+                        else { Image(systemName: model.failed ? "exclamationmark.triangle.fill" : "info.circle").foregroundColor(Graphite.amber) }
+                        Text(model.message).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled).help(model.message)
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                }
             }
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
             .background(Graphite.bar)
         }
         .buttonStyle(UtilityButton()).controlSize(.small).font(.system(size: 12))

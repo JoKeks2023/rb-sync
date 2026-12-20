@@ -221,6 +221,7 @@ private func flushFile(_ url: URL) throws {
 }
 
 public struct Sync {
+    public var progress: ((TransferProgress) -> Void)?
     var cloud: SnapshotTransport?
     var directSSD = false
     var capacity: (URL) throws -> UInt64 = { folder in
@@ -256,7 +257,7 @@ public struct Sync {
         self.check = check
     }
 
-    func scan(_ root: URL, pass: QuickScan? = nil, prefix: String = "", baseline: Tree? = nil) throws -> Tree {
+    func scan(_ root: URL, pass: QuickScan? = nil, prefix: String = "", baseline: Tree? = nil, meter: TransferMeter? = nil) throws -> Tree {
         var tree = Tree()
         func visit(_ url: URL, _ key: String) throws {
             var info = stat()
@@ -272,6 +273,7 @@ public struct Sync {
             case S_IFREG:
                 let stamp = FileStamp(info)
                 if let hit = pass?.reuse(url.path, stamp: stamp, entry: baseline?[prefix + key]) {
+                    meter?.file(cachedSize: hit.size)
                     tree[key] = hit
                     return
                 }
@@ -282,6 +284,7 @@ public struct Sync {
                 while let data = try handle.read(upToCount: 1048576), !data.isEmpty {
                     hash.update(data: data)
                     size += UInt64(data.count)
+                    meter?.add(UInt64(data.count))
                 }
                 if pass != nil {
                     var after = stat()
@@ -289,6 +292,7 @@ public struct Sync {
                         throw Failure("A file changed during hashing. Retry with DJ apps closed.")
                     }
                 }
+                meter?.file()
                 tree[key] = Entry(mode: mode, size: size, hash: Data(hash.finalize()).base64EncodedString())
             default: throw Failure("Unsupported file or link")
             }
@@ -350,6 +354,11 @@ public struct Sync {
         // A share may synthesize every file mode. Only the transport tree can
         // differ in permissions. Staging and active trees still match exactly.
         let cacheFile = state.child("quick-v1.json")
+        let meter = progress.map { TransferMeter(sink: $0) }
+        func copy(_ source: URL, to destination: URL) throws {
+            if let meter = meter { try meter.copy(source, to: destination) }
+            else { try fm.copyItem(at: source, to: destination) }
+        }
         var lastScan: QuickScan?
         func combined(_ locations: [URL], quick: Snapshot? = nil) throws -> Tree? {
             let pass = locations == roots ? QuickScan() : nil
@@ -363,7 +372,7 @@ public struct Sync {
             var result = Tree()
             for (root, path) in zip(roots, locations) where try path.exists() {
                 let prefix = key(root)
-                for (relative, entry) in try scan(path, pass: pass, prefix: prefix, baseline: quick?.files) {
+                for (relative, entry) in try scan(path, pass: pass, prefix: prefix, baseline: quick?.files, meter: meter) {
                     result[prefix + relative] = entry
                 }
             }
@@ -431,6 +440,7 @@ public struct Sync {
             }
         }
         func verifyAll(_ snapshot: Snapshot) throws {
+            meter?.begin("Verifying stored SHA-256 checksums", tree: snapshot.files)
             try checkOrigins(snapshot)
             if cloud == nil && snapshot.origins == nil {
                 guard try verifiedRemote(roots.map { stored(folder(snapshot.id), $0) }, snapshot.files)
@@ -439,7 +449,7 @@ public struct Sync {
             }
             for (path, entry) in snapshot.files where entry.hash != nil {
                 let url = try source(snapshot, path: path)
-                guard let actual = try scan(url)[""], actual.hash == entry.hash, actual.size == entry.size else {
+                guard let actual = try scan(url, meter: meter)[""], actual.hash == entry.hash, actual.size == entry.size else {
                     throw Failure("Storage checksum mismatch. Keep local copies and inspect the repository.")
                 }
             }
@@ -623,7 +633,13 @@ public struct Sync {
         // Only a launch at the same HEAD can use cached local checksums.
         // Never allow cache hits to authorize publication, recovery or a swap.
         let launch = args == ["launch"]
+        if launch, device.base == current, let snapshot = published {
+            meter?.begin("Quick Sync · checking local files", tree: snapshot.files)
+        } else {
+            try meter?.inventory(roots)
+        }
         let original = try combined(roots, quick: launch && device.base == current ? published : nil)
+        meter?.begin("Comparing local and published versions")
         if args == ["verify"] {
             guard let snapshot = published else { throw Failure("No published snapshot") }
             guard original == snapshot.files else {
@@ -638,6 +654,7 @@ public struct Sync {
                 throw error
             }
             try check()
+            meter?.begin("Rechecking local files", tree: original)
             guard try head.read() as UUID? == current, try config.read() as UUID == repository,
                   try combined(roots) == original else { throw Failure("Setup changed during verification. Retry.", 7) }
             lastScan?.persist(file: cacheFile, repository: repository, snapshot: snapshot.id, roots: roots)
@@ -713,51 +730,59 @@ public struct Sync {
                     try dir.child("media").make()
                 }
                 if !directSSD {
+                    meter?.begin("Staging local files", tree: files)
                     for root in roots {
                         try check()
                         report("Staging " + root.lastPathComponent)
-                        try fm.copyItem(at: root, to: stored(stage, root))
+                        try copy(root, to: stored(stage, root))
                     }
+                    meter?.begin("Verifying staged checksums", tree: files)
                     guard try combined(roots.map { stored(stage, $0) }) == files else { throw Failure("Local copy changed") }
                 }
+                meter?.begin(directSSD ? "Copying to SSD" : "Copying to repository", tree: files)
                 for root in roots {
                     try check()
                     report("Uploading " + root.lastPathComponent)
-                    try fm.copyItem(at: directSSD ? root : stored(stage, root), to: stored(dir, root))
+                    try copy(directSSD ? root : stored(stage, root), to: stored(dir, root))
                     try checkpoint("uploaded")
                 }
-                if directSSD { report("Verifying files on SSD…") }
+                meter?.begin(directSSD ? "Verifying SSD checksums" : "Verifying stored checksums", tree: files)
                 guard try verifiedRemote(roots.map { stored(dir, $0) }, files) else { throw Failure("Upload verification failed") }
             } else {
                 let changedFiles = delta.filter { $0.value.hash != nil }
                 report("Uploading \(changedFiles.count) files · reusing \(links.count)")
+                if !directSSD { meter?.begin("Staging and checking changes", tree: changedFiles) }
                 for (path, entry) in changedFiles where !directSSD {
                     let staged = try payloadPath(path, in: stage)
                     try fm.createDirectory(at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try fm.copyItem(at: localURL(path), to: staged)
+                    try copy(localURL(path), to: staged)
                     guard try scan(staged)[""] == entry else { throw Failure("Staging verification failed") }
                 }
                 try check()
+                meter?.begin("Copying and checking changed files", tree: changedFiles)
                 for (path, entry) in changedFiles {
                     let remote = try payloadPath(path, in: dir)
                     try fm.createDirectory(at: remote.deletingLastPathComponent(), withIntermediateDirectories: true)
                     let input = try directSSD ? localURL(path) : payloadPath(path, in: stage)
-                    try fm.copyItem(at: input, to: remote)
+                    try copy(input, to: remote)
                     try checkpoint("uploaded")
                     guard let copy = try scan(remote)[""], copy.hash == entry.hash, copy.size == entry.size else {
                         throw Failure("Upload verification failed")
                     }
                 }
             }
+            meter?.begin("Writing snapshot metadata")
             let metadata = dir.child("manifest.json")
             try metadata.save(snapshot)
             let saved: Snapshot = try metadata.read()
             guard saved == snapshot else { throw Failure("Manifest verification failed") }
             try check()
+            meter?.begin("Rechecking source checksums", tree: files)
             guard try combined(roots) == files else { throw Failure("Library changed during upload") }
             let pending = PendingTransfer(kind: .publish, token: UUID(), repository: repository,
                                           snapshot: id, paths: pathsInOrder, before: nil, after: files)
             try check()
+            meter?.begin("Finalizing snapshot")
             try cloud?.prepare(snapshot, directory: dir)
             try writeJournal(pending)
             do {
@@ -838,12 +863,21 @@ public struct Sync {
             }
         }
         let installs = roots.indices.filter { !unchanged.contains($0) }
+        var installedFiles = Tree()
+        if meter != nil {
+            for i in installs {
+                if let entries = part(snapshot.files, roots[i]) {
+                    for (relative, entry) in entries { installedFiles[key(roots[i]) + relative] = entry }
+                }
+            }
+        }
+        meter?.begin(directSSD ? "Preparing local copies from SSD" : "Preparing local copies", tree: installedFiles)
         if cloud == nil && snapshot.origins == nil && (restore || original == nil || original?.values.contains(where: { $0.hash != nil }) == false) {
             let sources = roots.map { stored(folder(id), $0) }
             for i in installs {
                 try check()
                 report("Downloading " + roots[i].lastPathComponent)
-                try fm.copyItem(at: sources[i], to: stages[i])
+                try copy(sources[i], to: stages[i])
                 if network { try restoreModes(stages[i], key(roots[i]), snapshot.files) }
                 try checkpoint("downloaded")
             }
@@ -866,10 +900,10 @@ public struct Sync {
                     let child = try checkedPath(String(relative.dropFirst()), below: stages[i])
                     let match = original?[path]?.hash == hash ? path : index[hash]
                     if let match = match, !restore {
-                        try fm.copyItem(at: localURL(match), to: child)
+                        try copy(localURL(match), to: child)
                         reused += 1
                     } else {
-                        try fm.copyItem(at: source(snapshot, path: path), to: child)
+                        try copy(source(snapshot, path: path), to: child)
                         downloaded += 1
                     }
                 }
@@ -879,16 +913,19 @@ public struct Sync {
         }
         // Untouched roots are verified by the active-tree scan below. Avoid
         // reading a large, unchanged media collection twice in succession.
+        meter?.begin("Verifying incoming checksums", tree: installedFiles)
         for i in installs {
-            guard try scan(stages[i]) == part(snapshot.files, roots[i]) else {
+            guard try scan(stages[i], meter: meter) == part(snapshot.files, roots[i]) else {
                 throw Failure("Download verification failed")
             }
         }
+        meter?.begin("Checking for local edits", tree: original)
         guard try combined(roots) == original, try head.read() as UUID? == current,
               try config.read() as UUID == repository else { throw conflict }
         try check()
         try cloud?.checkTip()
         try writeJournal(pending)
+        meter?.begin("Installing folders and retaining backups")
         journalStarted = true
         for i in installs {
             let exists = original?[key(roots[i])] != nil
@@ -903,6 +940,7 @@ public struct Sync {
             if exists { report("Backup: " + stages[i].path) }
         }
         try check()
+        meter?.begin("Verifying installed checksums", tree: snapshot.files)
         guard try combined(roots) == snapshot.files else { throw Failure("Installation verification failed", 6) }
         device.base = current
         device.files = published?.files
