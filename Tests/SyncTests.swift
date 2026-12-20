@@ -856,3 +856,55 @@ extension SyncTests {
         }
     }
 }
+
+extension SyncTests {
+    func testRcloneOnlyAcceptsNamedRemotes() {
+        for name in ["", "-v", ":local:", "remote:folder", "../other", "x,token=y", "x\ny"] {
+            XCTAssertFalse(RcloneStore.validRemote(name))
+        }
+        XCTAssertTrue(RcloneStore.validRemote("Music Backup-1"))
+    }
+
+    func testRcloneIsolatedLocalRemote() throws {
+        guard ["/opt/homebrew/bin/rclone", "/usr/local/bin/rclone"].contains(where: fm.isExecutableFile(atPath:))
+        else { throw XCTSkip("Install rclone to run the local backend test.") }
+        let done = expectation(description: "rclone integration")
+        DispatchQueue.global().async {
+            defer { done.fulfill() }
+            do {
+                let temp = fm.temporaryDirectory.child(UUID().uuidString)
+                try temp.make()
+                defer { try? fm.removeItem(at: temp) }
+                let config = temp.child("rclone.conf")
+                try Data("[fixture]\ntype = local\n".utf8).write(to: config)
+                let runner = RcloneRunner(config: config, workingDirectory: temp)
+                XCTAssertEqual(try runner.remotes(), ["fixture"])
+                let account = try RcloneAccount.connect("fixture", code: "", runner: runner)
+                let second = try RcloneAccount.connect("fixture", code: account.root, runner: runner)
+                let a = Sync(repo: temp, local: temp.child("A"), state: temp.child("sa"), check: {})
+                let b = Sync(repo: temp, local: temp.child("B"), state: temp.child("sb"), check: {})
+                try a.local.make()
+                let testFile = a.local.child("master.db")
+                try Data([1]).write(to: testFile)
+                try account.execute(a, ["push"], runner: runner)
+                let first: State = try a.state.child("state.json").read()
+                try second.execute(b, ["pull"], runner: runner)
+                try second.execute(b, ["verify"], runner: runner)
+                XCTAssertThrowsError(try second.execute(b, ["automatic"], runner: runner))
+                try Data([2]).write(to: testFile)
+                try account.execute(a, ["push"], runner: runner)
+                try second.execute(b, ["launch"], runner: runner)
+                XCTAssertEqual(try Data(contentsOf: b.local.child("master.db")), Data([2]))
+                try second.execute(b, ["restore", try XCTUnwrap(first.base).uuidString], runner: runner)
+                XCTAssertEqual(try Data(contentsOf: b.local.child("master.db")), Data([1]))
+                let versions = temp.child("RB-Sync").child(account.root).child("versions")
+                let slot: String = try a.state.child("last-slot.json").read()
+                let clash = versions.child(slot + "." + String(repeating: "f", count: 64) + ".bin")
+                try Data([3]).write(to: clash)
+                XCTAssertThrowsError(try account.execute(a, ["push"], runner: runner))
+                XCTAssertTrue(try clash.exists())
+            } catch { XCTFail("Isolated rclone test: " + ((error as? Failure)?.message ?? error.localizedDescription)) }
+        }
+        wait(for: [done], timeout: 120)
+    }
+}

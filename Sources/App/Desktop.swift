@@ -43,12 +43,86 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     var started = false
     var window: NSWindow!
     var item: NSStatusItem!
-    var ready: Bool { !busy && (cloud != nil || !repo.isEmpty) }
+    var ready: Bool { !busy && (!folderMode || !repo.isEmpty) }
     @Published var cloud = UserDefaults.standard.data(forKey: "cloudAccount").flatMap {
         try? JSONDecoder().decode(CloudAccount.self, from: $0)
     }
+    @Published var rclone = UserDefaults.standard.data(forKey: "rcloneAccount").flatMap {
+        try? JSONDecoder().decode(RcloneAccount.self, from: $0)
+    }
+    var folderMode: Bool { cloud == nil && rclone == nil }
+
+    func setupRclone() {
+        guard canSwitch() else { return }
+        busy = true
+        message = "Looking for configured rclone remotes…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try RcloneAccount.remotes() }
+            DispatchQueue.main.async {
+                self.busy = false
+                do {
+                    let names = try result.get()
+                    guard !names.isEmpty else {
+                        self.message = "Run rclone config in Terminal to add a remote, then retry."
+                        return
+                    }
+                    self.chooseRclone(names)
+                } catch {
+                    self.failed = true
+                    self.message = (error as? Failure)?.message ?? "Could not read rclone remote names."
+                }
+            }
+        }
+    }
+
+    private func chooseRclone(_ names: [String]) {
+        let prompt = NSAlert()
+        prompt.messageText = "rclone · Beta"
+        prompt.informativeText = "Choose a trusted remote configured with rclone config. Leave the code empty on the first Mac. On the second Mac, use the same storage and paste the pairing code. Publish from one Mac at a time."
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 33, width: 340, height: 26), pullsDown: false)
+        picker.addItems(withTitles: names)
+        if let current = rclone?.remote { picker.selectItem(withTitle: current) }
+        let code = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+        code.placeholderString = "Pairing code from first Mac (optional)"
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 62))
+        box.addSubview(picker)
+        box.addSubview(code)
+        prompt.accessoryView = box
+        prompt.addButton(withTitle: "Connect")
+        prompt.addButton(withTitle: "Cancel")
+        guard prompt.runModal() == .alertFirstButtonReturn, let remote = picker.titleOfSelectedItem else {
+            message = "Storage unchanged."
+            return
+        }
+        let pairing = code.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        busy = true
+        probeID = UUID()
+        probing = false
+        message = "Checking rclone repository…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try RcloneAccount.connect(remote, code: pairing) }
+            DispatchQueue.main.async {
+                self.busy = false
+                switch result {
+                case .success(let account):
+                    self.cloud?.forget()
+                    self.cloud = nil
+                    self.defaults.removeObject(forKey: "cloudAccount")
+                    self.rclone = account
+                    self.defaults.set(try? JSONEncoder().encode(account), forKey: "rcloneAccount")
+                    self.save()
+                    self.message = pairing.isEmpty ? "Repository created. Publish your test setup." : "Repository connected. Check Status and Pull."
+                    if pairing.isEmpty { self.pairingCode() }
+                case .failure(let error):
+                    self.failed = true
+                    self.message = (error as? Failure)?.message ?? "Check rclone access and pairing code."
+                }
+            }
+        }
+    }
+
     private var baseState: URL { fm.homeDirectoryForCurrentUser.child("Library/Application Support/RBSync") }
-    private var activeState: URL { cloud.map { baseState.child($0.directory) } ?? baseState }
+    private var activeState: URL { rclone.map { baseState.child($0.directory) } ?? cloud.map { baseState.child($0.directory) } ?? baseState }
 
     private func canSwitch() -> Bool {
         guard !busy, NSApp.modalWindow == nil else { return false }
@@ -61,8 +135,10 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func disconnectCloud() {
-        guard canSwitch(), let previous = cloud else { return }
-        previous.forget()
+        guard canSwitch(), !folderMode else { return }
+        rclone = nil
+        defaults.removeObject(forKey: "rcloneAccount")
+        cloud?.forget()
         cloud = nil
         defaults.removeObject(forKey: "cloudAccount")
         save()
@@ -70,11 +146,11 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func pairingCode() {
-        guard let account = cloud else { return }
+        guard let root = rclone?.root ?? cloud?.root else { return }
         let alert = NSAlert()
-        alert.messageText = account.drive.rawValue + " · Pair another Mac"
-        alert.informativeText = "Use the same account and OAuth client on both Macs. Keep this repository code private."
-        let field = NSTextField(string: account.root)
+        alert.messageText = (cloud?.drive.rawValue ?? "rclone") + " · Pair another Mac"
+        alert.informativeText = rclone != nil ? "Select the same remote storage on both Macs. Save this code before disconnecting." : "Use the same account and OAuth client on both Macs. Keep this repository code private."
+        let field = NSTextField(string: root)
         field.frame = NSRect(x: 0, y: 0, width: 340, height: 24)
         field.isEditable = false
         field.isSelectable = true
@@ -121,6 +197,8 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                 switch result {
                 case .success(let account):
                     self.cloud?.forget()
+                    self.rclone = nil
+                    self.defaults.removeObject(forKey: "rcloneAccount")
                     self.cloud = account
                     self.defaults.set(try? JSONEncoder().encode(account), forKey: "cloudAccount")
                     self.save()
@@ -158,12 +236,12 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func discover() {
-        guard cloud == nil, !repo.isEmpty, share?.identity == nil else { return }
+        guard folderMode, !repo.isEmpty, share?.identity == nil else { return }
         let path = repo
         DispatchQueue.global().async {
             let value = SMBShare.capture(URL(fileURLWithPath: path))
             DispatchQueue.main.async {
-                guard self.cloud == nil, self.repo == path, self.share?.identity == nil, let value = value else { return }
+                guard self.folderMode, self.repo == path, self.share?.identity == nil, let value = value else { return }
                 self.remember(value)
                 self.refreshConnection()
             }
@@ -171,12 +249,12 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     @objc func refreshConnection() {
-        guard cloud == nil, ready, share != nil, !probing, NSApp.modalWindow == nil else { return }
+        guard folderMode, ready, share != nil, !probing, NSApp.modalWindow == nil else { return }
         probe()
     }
 
     @objc func signIn() {
-        guard cloud == nil, ready, share != nil, !probing else { return }
+        guard folderMode, ready, share != nil, !probing else { return }
         busy = true
         probe(interactive: true) { _ in
             self.busy = false
@@ -279,7 +357,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     private func updateStatusIcon() {
         guard let button = item?.button else { return }
         let symbol = busy ? "hourglass" : connection == "Offline" ? "network.slash" : "exclamationmark.triangle.fill"
-        let offline = cloud == nil && share != nil && connection != "Connected"
+        let offline = folderMode && share != nil && connection != "Connected"
         let status = busy ? "Working" : failed ? "Needs attention" : offline ? connection : "Idle"
         button.image = busy || failed || offline ? NSImage(systemSymbolName: symbol, accessibilityDescription: status) : Self.menuMark
         button.setAccessibilityLabel("RB Sync, " + status)
@@ -428,13 +506,13 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
 
     func tick() {
         if Date() >= nextProbe, share != nil { refreshConnection() }
-        guard automatic, ready, NSApp.modalWindow == nil else { return }
+        guard rclone == nil, automatic, ready, NSApp.modalWindow == nil else { return }
         let running = NSWorkspace.shared.runningApplications.contains { app in
             [app.bundleIdentifier, app.localizedName, app.executableURL?.path].compactMap { $0 }.contains(where: isDJProcess)
         }
         let queued = defaults.bool(forKey: "queuedPublish")
         guard !running, queued || schedule.take(at: Date(), available: true) else { return }
-        if cloud == nil && share != nil && (connection != "Connected" || probing) {
+        if folderMode && share != nil && (connection != "Connected" || probing) {
             defaults.set(true, forKey: "queuedPublish")
             return
         }
@@ -455,7 +533,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         }
         show()
         guard !busy, NSApp.modalWindow == nil else { NSSound.beep(); return }
-        guard cloud != nil || !repo.isEmpty else { message = "Choose a shared repository first."; return }
+        guard !folderMode || !repo.isEmpty else { message = "Choose a shared repository first."; return }
         if (title == "Traktor Pro 3" && t3.isEmpty) || (title == "Traktor Pro 4" && t4.isEmpty) {
             message = "Choose the matching Traktor root first."
             return
@@ -527,7 +605,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         if command == "restore" { automatic = false }
         busy = true
         failed = false
-        if cloud == nil, share != nil {
+        if folderMode, share != nil {
             message = "Checking NAS…"
             probe { result in
                 switch result {
@@ -548,8 +626,11 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         busy = true
         message = "Checking setup…"
         history = []
-        let provider: StorageProvider = cloud.map { $0.provider() as StorageProvider } ?? FolderStorage()
-        let engine = Sync(repo: cloud == nil ? URL(fileURLWithPath: repo, isDirectory: true) : activeState, local: URL(fileURLWithPath: library),
+        let provider: StorageProvider
+        if let remote = rclone { provider = remote }
+        else if let account = cloud { provider = account.provider() }
+        else { provider = FolderStorage() }
+        let engine = Sync(repo: folderMode ? URL(fileURLWithPath: repo, isDirectory: true) : activeState, local: URL(fileURLWithPath: library),
                           state: activeState,
                           media: folders.map { URL(fileURLWithPath: $0) },
                           traktor3: t3.isEmpty ? nil : URL(fileURLWithPath: t3),
@@ -654,7 +735,7 @@ struct Dashboard: View {
                 .foregroundColor(Graphite.muted)
             Spacer()
             Rectangle().fill(model.failed ? Color.red : Graphite.amber).frame(width: 7, height: 7)
-            Text(model.busy ? "WORKING" : model.failed ? "CHECK STATUS" : model.cloud == nil && model.share != nil && model.connection == "Offline" ? "OFFLINE" : model.cloud == nil && model.repo.isEmpty ? "SETUP" : "IDLE")
+            Text(model.busy ? "WORKING" : model.failed ? "CHECK STATUS" : model.folderMode && model.share != nil && model.connection == "Offline" ? "OFFLINE" : model.folderMode && model.repo.isEmpty ? "SETUP" : "IDLE")
                 .tracking(0.7).font(.system(size: 10, weight: .semibold))
         }
         .padding(.horizontal, 12).frame(height: 40).background(Graphite.rgb(0x36393c))
@@ -721,24 +802,27 @@ struct Dashboard: View {
             .padding(.horizontal, 9).frame(height: 25).background(Graphite.rgb(0x45494d))
             .overlay(alignment: .top) { Graphite.rgb(0x606469).frame(height: 1) }
             HStack(spacing: 7) {
-                Image(systemName: model.cloud == nil ? "externaldrive" : "cloud")
-                Menu(model.cloud?.drive.rawValue ?? "Folder / SMB") {
+                Image(systemName: model.folderMode ? "externaldrive" : "cloud")
+                Menu(model.rclone != nil ? "rclone" : model.cloud?.drive.rawValue ?? "Folder / SMB") {
                     Button("Folder / SMB") { model.disconnectCloud() }
+                    Button("rclone…") { model.setupRclone() }
                     ForEach(Drive.allCases, id: \.self) { drive in
                         Button(drive.rawValue + "…") { model.setupCloud(drive) }
                     }
                 }.frame(width: 128)
                 Spacer()
-                if model.cloud != nil {
-                    Text("BETA").foregroundColor(Graphite.amber)
+                if !model.folderMode {
+                    if let remote = model.rclone {
+                        Text(remote.remote).lineLimit(1).truncationMode(.middle).help(remote.remote)
+                    } else { Text("BETA").foregroundColor(Graphite.amber) }
                     Button("Pairing Code") { model.pairingCode() }
                     Button("Disconnect") { model.disconnectCloud() }
                 } else {
                     Text("Storage").foregroundColor(Graphite.muted)
                 }
             }.padding(.horizontal, 8).frame(height: 29)
-            if model.cloud == nil { row("Shared repository", model.repo, "externaldrive") }
-            if model.cloud == nil, model.share != nil {
+            if model.folderMode { row("Shared repository", model.repo, "externaldrive") }
+            if model.folderMode, model.share != nil {
                 HStack(spacing: 8) {
                     Image(systemName: "network")
                     Text("SMB · " + model.connection).foregroundColor(Graphite.amber)
@@ -814,7 +898,11 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 7) {
                     setup
                     libraryList
-                    Toggle("Auto-publish on quit and at 03:00", isOn: $model.automatic).disabled(!model.ready)
+                    if model.rclone != nil {
+                        Text("rclone beta · Publish manually from one Mac at a time.").foregroundColor(Graphite.amber)
+                    } else {
+                        Toggle("Auto-publish on quit and at 03:00", isOn: $model.automatic).disabled(!model.ready)
+                    }
                 }.padding(8)
             }.disabled(model.busy)
             Graphite.line.frame(height: 1)

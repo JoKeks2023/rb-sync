@@ -6,11 +6,11 @@
 
 **Prepare a set on one Mac. Pick it up on the other.**
 
-Sync rekordbox, Traktor Pro 3 / 4 and shared music folders through your NAS, Google Drive or OneDrive.
+Sync rekordbox, Traktor Pro 3 / 4 and shared music folders through your NAS, rclone, Google Drive or OneDrive.
 
 `macOS 12+` &nbsp; `SwiftUI + CLI` &nbsp; `Pre-release` &nbsp; `MIT`
 
-[Build in Xcode](INSTALLATION.md) · [First sync](#first-sync) · [Dock launchers](#dock-launchers) · [v1 checklist](V1.md)
+[Build in Xcode](INSTALLATION.md) · [First sync](#first-sync) · [rclone](#rclone--beta) · [Dock launchers](#dock-launchers) · [v1 checklist](V1.md)
 
 </div>
 
@@ -43,6 +43,21 @@ Publish once to seed the NAS. Each subsequent snapshot lists the complete setup 
 3. Open **Status**. Look for the same HEAD and **local + NAS verified** for both device IDs. Check the timestamps. A routine sync reports **local matched HEAD** when it has checked just the local tree against the manifest.
 
 These are last-known checks. An offline Mac can change after its last report. A failed verification leaves your libraries in place. Preserve both copies and investigate differences before restoring.
+
+## rclone · Beta
+
+Use an existing [rclone remote](https://rclone.org/docs/) as a versioned destination. RB Sync uses the rclone executable directly. No mount, FUSE or RB Sync OAuth registration is required. Each backend has its own authentication requirements.
+
+1. Install rclone on both Macs with `brew install rclone` or put the executable in `/usr/local/bin`. Run [`rclone config`](https://rclone.org/commands/rclone_config/) in Terminal on each Mac. Set up a trusted remote pointing to the same storage. For bucket-based services, use an alias targeting a dedicated bucket or subfolder.
+2. On the first Mac select **Folder / SMB → rclone…**. Pick a remote and leave the code blank. Save the private **Pairing Code**. This creates a repository under `RB-Sync/<code>/`.
+3. Start with disposable libraries. **Publish** from the first Mac and wait for confirmation. On the other Mac choose the matching remote, enter the pairing code, select empty local destinations and **Pull**. Run **Verify** on each Mac.
+4. Close the DJ apps before switching Macs. Publish manually from one Mac at a time. **Sync Now** can publish too. Automatic publication is disabled for rclone. **Disconnect** returns to the previous folder and leaves the rclone configuration and stored history intact.
+
+The app reads named remotes from the default non-interactive rclone configuration. Shell environment overrides and interactive configuration passwords are unsupported. Credentials stay under rclone's control. Use a trusted remote with reliable file listings and read-after-write behavior. RB Sync does not encrypt these objects itself.
+
+**Conflict handling.** Backends differ in their consistency guarantees. Concurrent publications can produce two successors. As soon as both are visible, RB Sync stops and retains both. Keep both local libraries and the remote intact for manual recovery. Never delete a version to force a sync.
+
+Tested with the local rclone backend and synthetic data. Live cloud providers, performance and provider-specific failure modes need testing before use with a real set.
 
 ## Google Drive and OneDrive · Beta
 

@@ -24,8 +24,17 @@ protocol SnapshotTransport: AnyObject {
 // Keys are opaque provider IDs. A create must never replace a previous object.
 protocol ObjectStore {
     func allocate() throws -> String
+    func slotKey() throws -> String
+    func refresh() throws
+    func validateCachedSlot(_ key: String, data: Data) throws
     func read(_ key: String) throws -> Data?
     func create(_ key: String, data: Data) throws
+}
+
+extension ObjectStore {
+    func slotKey() throws -> String { try allocate() }
+    func refresh() throws {}
+    func validateCachedSlot(_ key: String, data: Data) throws {}
 }
 
 func validKey(_ key: String) -> Bool {
@@ -80,9 +89,9 @@ public final class CloudStorage: StorageProvider, SnapshotTransport {
         return slot.version == nil && validKey(slot.next)
     }
 
-    static func initialize(_ store: ObjectStore) throws -> String {
-        let key = try store.allocate()
-        let slot = Slot(repository: UUID(), next: try store.allocate(), version: nil)
+    static func initialize(_ store: ObjectStore, root: String? = nil) throws -> String {
+        let key = try root ?? store.slotKey()
+        let slot = Slot(repository: UUID(), next: try store.slotKey(), version: nil)
         let data = try JSONEncoder().encode(slot)
         try store.create(key, data: data)
         guard try store.read(key) == data else { throw Failure("Cannot confirm repository creation.") }
@@ -156,10 +165,11 @@ public final class CloudStorage: StorageProvider, SnapshotTransport {
             blocks.append(try upload(data.subdata(in: start..<min(start + blockSize, data.count))))
         }
         stagedID = snapshot.id
-        staged = try JSONEncoder().encode(Slot(repository: repository, next: try store.allocate(), version: blocks))
+        staged = try JSONEncoder().encode(Slot(repository: repository, next: try store.slotKey(), version: blocks))
     }
 
     func checkTip() throws {
+        try store.refresh()
         guard try store.read(tip) == nil else { throw Failure("Cloud changed on another Mac. Sync again.", 4) }
     }
 
@@ -196,6 +206,7 @@ public final class CloudStorage: StorageProvider, SnapshotTransport {
         try fm.createDirectory(at: snapshots, withIntermediateDirectories: true)
         let cache = engine.state.child("inventory")
         try fm.createDirectory(at: cache, withIntermediateDirectories: true)
+        try store.refresh()
         guard let data = try store.read(root) else { throw Failure("Cloud repository unavailable. Check account and code.") }
         let seed = try JSONDecoder().decode(Slot.self, from: data)
         guard seed.version == nil else { throw Failure("Invalid pairing code.") }
@@ -222,7 +233,10 @@ public final class CloudStorage: StorageProvider, SnapshotTransport {
             if full || prior == tip || cached == nil {
                 bytes = try store.read(tip)
                 if let cached = cached, bytes != cached { throw Failure("Cloud history changed or missing.") }
-            } else { bytes = cached }
+            } else if let cached = cached {
+                try store.validateCachedSlot(tip, data: cached)
+                bytes = cached
+            } else { throw Failure("Missing slot cache.") }
             guard let bytes = bytes else { break }
             let slot = try JSONDecoder().decode(Slot.self, from: bytes)
             guard slot.repository == repository, let blocks = slot.version else { throw Failure("Invalid cloud version.") }
