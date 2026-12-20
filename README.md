@@ -6,11 +6,11 @@
 
 **Prepare a set on one Mac. Pick it up on the other.**
 
-Sync rekordbox, Traktor Pro 3 / 4 and shared music folders through your NAS, rclone, Google Drive or OneDrive.
+Sync rekordbox, Traktor Pro 3 / 4 and shared music folders through an external SSD, your NAS, rclone, Google Drive or OneDrive.
 
 `macOS 12+` &nbsp; `SwiftUI + CLI` &nbsp; `Pre-release` &nbsp; `MIT`
 
-[Build in Xcode](INSTALLATION.md) · [First sync](#first-sync) · [rclone](#rclone--beta) · [Dock launchers](#dock-launchers) · [v1 checklist](V1.md)
+[Build in Xcode](INSTALLATION.md) · [External SSD](#external-ssd) · [First sync](#first-sync) · [rclone](#rclone--beta) · [Dock launchers](#dock-launchers) · [v1 checklist](V1.md)
 
 </div>
 
@@ -43,6 +43,18 @@ Publish once to seed the NAS. Each subsequent snapshot lists the complete setup 
 3. Open **Status**. Look for the same HEAD and **local + NAS verified** for both device IDs. Check the timestamps. A routine sync reports **local matched HEAD** when it has checked just the local tree against the manifest.
 
 These are last-known checks. An offline Mac can change after its last report. A failed verification leaves your libraries in place. Preserve both copies and investigate differences before restoring.
+
+## External SSD
+
+Keep an independent backup and quit rekordbox and Traktor on both Macs. Use a writable external volume with a stable UUID. APFS is recommended. RB Sync never formats the disk.
+
+1. **Gig Mac** · Choose **Folder / SMB → External SSD…** and create an empty subfolder on the disk. Confirm creation once. Check the rekordbox library, Traktor profile folders and shared media folders. Keep these separate from the SSD repository.
+2. **Publish** and wait for confirmation. The first transfer copies directly into an unpublished SSD snapshot and verifies it before advancing HEAD. Click the eject icon and wait for the safe-to-unplug message.
+3. **Studio Mac** · Choose **External SSD…** and select the same repository folder. Configure matching profiles and media folder names. Keep absolute track paths identical because RB Sync does not rewrite database references.
+4. **Pull** into empty destinations. If you already have different local data, **Import latest…** replaces all selected folders after confirmation and retains the old folders as adjacent `RB-Backup-*` copies. This is a replacement, not a database merge. Check every destination and allow space for the incoming copy. Run **Verify** and check a playlist, cues and audio playback.
+5. After prep, close both apps and **Publish** on the Studio Mac before ejecting. **Pull** on the Gig Mac. Optionally enable **Sync on connect** on each Mac after the first successful manual sync. It can publish or pull and waits for DJ apps to close. Conflicts require manual review.
+
+RB Sync matches the disk by volume UUID, relative path and repository ID. **Previous storage** returns to the previous target. SSD and NAS have independent histories and sync state, while both use the same local DJ folders. Changes imported from one target will appear as local edits to the other. The SSD mode has automated tests using simulated disks. Physical ejection and reconnect still need hardware testing.
 
 ## rclone · Beta
 

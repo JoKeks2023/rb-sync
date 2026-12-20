@@ -50,7 +50,117 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var rclone = UserDefaults.standard.data(forKey: "rcloneAccount").flatMap {
         try? JSONDecoder().decode(RcloneAccount.self, from: $0)
     }
-    var folderMode: Bool { cloud == nil && rclone == nil }
+    @Published var ssd = UserDefaults.standard.data(forKey: "externalSSD").flatMap {
+        try? JSONDecoder().decode(ExternalSSD.self, from: $0)
+    }
+    @Published var diskName: String?
+    @Published var syncOnConnect = UserDefaults.standard.bool(forKey: "syncOnConnect") {
+        didSet { defaults.set(syncOnConnect, forKey: "syncOnConnect") }
+    }
+    private var diskCheck = UUID()
+    private var waitingForDiskSync = false
+
+    func selectSSD() {
+        guard canSwitch() else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = URL(fileURLWithPath: "/Volumes")
+        panel.message = "Gig Mac: create an empty RB-Sync folder on the SSD. Studio Mac: select that same folder."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let create = !fm.fileExists(atPath: url.child("repository.json").path)
+        if create {
+            let alert = NSAlert()
+            alert.messageText = "Create a new SSD repository?"
+            alert.informativeText = url.path + "\nOnly initialize on the source Mac. No music is copied until you publish."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Create")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        do {
+            let device = try ExternalSSD.select(url, initialize: create)
+            probeID = UUID()
+            probing = false
+            defaults.set(try JSONEncoder().encode(device), forKey: "externalSSD")
+            ssd = device
+            save()
+            refreshDisk()
+            message = create ? "SSD ready. Check your libraries and media, then Publish." : "SSD selected. Check your local destinations, then Pull."
+        } catch { storageError(error) }
+    }
+
+    private func storageError(_ error: Error) {
+        failed = true
+        message = (error as? Failure)?.message ?? error.localizedDescription
+    }
+
+    func leaveSSD() {
+        guard canSwitch() else { return }
+        defaults.removeObject(forKey: "externalSSD")
+        diskCheck = UUID()
+        diskName = nil
+        ssd = nil
+        save()
+        if share == nil { discover() } else { refreshConnection() }
+    }
+
+    @objc func refreshDisk() {
+        guard let device = ssd else { return }
+        let token = UUID()
+        diskCheck = token
+        DispatchQueue.global(qos: .utility).async {
+            let result = Result { try device.location() }
+            DispatchQueue.main.async {
+                guard self.diskCheck == token else { return }
+                let previous = self.diskName
+                self.diskName = try? result.get().disk.lastPathComponent
+                if self.message == "Checking external SSD…" {
+                    self.message = self.diskName == nil ? "Connect the original SSD." : "SSD connected."
+                }
+                if self.diskName == nil {
+                    self.waitingForDiskSync = false
+                } else if previous == nil && self.syncOnConnect && !self.busy {
+                    self.waitingForDiskSync = true
+                    self.tick()
+                }
+                self.updateStatusIcon()
+            }
+        }
+    }
+
+    func importSSD() {
+        guard let device = ssd, ready else { return }
+        do { run("restore", id: try device.latest().uuidString) }
+        catch { storageError(error) }
+    }
+
+    func ejectSSD() {
+        guard let device = ssd, canSwitch() else { return }
+        waitingForDiskSync = false
+        busy = true
+        message = "Ejecting SSD…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                let disk = try device.location().disk
+                try NSWorkspace.shared.unmountAndEjectDevice(at: disk)
+            }
+            DispatchQueue.main.async {
+                self.busy = false
+                switch result {
+                case .success:
+                    self.diskCheck = UUID()
+                    self.diskName = nil
+                    self.failed = false
+                    self.message = "SSD ejected. Safe to unplug."
+                case .failure(let error): self.storageError(error)
+                }
+                self.updateStatusIcon()
+            }
+        }
+    }
+
+    var folderMode: Bool { ssd == nil && cloud == nil && rclone == nil }
 
     @Published var showRemoteSetup = false
 
@@ -74,7 +184,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private var baseState: URL { fm.homeDirectoryForCurrentUser.child("Library/Application Support/RBSync") }
-    private var activeState: URL { rclone.map { baseState.child($0.directory) } ?? cloud.map { baseState.child($0.directory) } ?? baseState }
+    private var activeState: URL { ssd.map { baseState.child($0.directory) } ?? rclone.map { baseState.child($0.directory) } ?? cloud.map { baseState.child($0.directory) } ?? baseState }
 
     private func canSwitch() -> Bool {
         guard !busy, !showRemoteSetup, NSApp.modalWindow == nil else { return false }
@@ -272,11 +382,11 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
 
     private func unavailable(_ command: String, opening: URL?) {
         busy = false
-        message = "NAS offline. Check the network or use Sign In."
+        message = ssd != nil ? "Connect the original writable SSD." : "NAS offline. Check the network or use Sign In."
         if command == "automatic" { defaults.set(true, forKey: "queuedPublish") }
-        guard let target = opening, let identity = share?.identity else { return }
+        guard let target = opening, let identity = ssd?.repository ?? share?.identity else { return }
         let alert = NSAlert()
-        alert.messageText = "NAS unavailable"
+        alert.messageText = ssd != nil ? "SSD unavailable" : "NAS unavailable"
         alert.informativeText = "The remote version is unknown. Open the last local setup without pulling? Changes stay on this Mac until the next successful sync."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Retry")
@@ -311,11 +421,11 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     private func updateStatusIcon() {
         guard let button = item?.button else { return }
         let symbol = busy ? "hourglass" : connection == "Offline" ? "network.slash" : "exclamationmark.triangle.fill"
-        let offline = folderMode && share != nil && connection != "Connected"
+        let offline = ssd != nil ? diskName == nil : folderMode && share != nil && connection != "Connected"
         let status = busy ? "Working" : failed ? "Needs attention" : offline ? connection : "Idle"
         button.image = busy || failed || offline ? NSImage(systemSymbolName: symbol, accessibilityDescription: status) : Self.menuMark
         button.setAccessibilityLabel("RB Sync, " + status)
-        button.toolTip = offline ? "SMB · " + connection : message
+        button.toolTip = offline ? (ssd == nil ? "SMB · " + connection : "SSD disconnected") : message
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -352,7 +462,11 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
             }
         }
         network.start(queue: DispatchQueue(label: "com.jokeks2023.rbsync.network"))
-        if share == nil { discover() } else { refreshConnection() }
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshDisk), name: name, object: nil)
+        }
+        if ssd != nil { refreshDisk(); message = "Checking external SSD…" }
+        else if share == nil { discover() } else { refreshConnection() }
         started = true
         if let target = pending {
             pending = nil
@@ -460,10 +574,17 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
 
     func tick() {
         if Date() >= nextProbe, share != nil { refreshConnection() }
-        guard rclone == nil, automatic, ready, NSApp.modalWindow == nil else { return }
+        if ssd != nil && diskName == nil { return }
+        guard (ssd != nil || rclone == nil), ready, NSApp.modalWindow == nil else { return }
         let running = NSWorkspace.shared.runningApplications.contains { app in
             [app.bundleIdentifier, app.localizedName, app.executableURL?.path].compactMap { $0 }.contains(where: isDJProcess)
         }
+        if waitingForDiskSync && syncOnConnect && ssd != nil && !running {
+            waitingForDiskSync = false
+            run("onMount")
+            return
+        }
+        guard automatic else { return }
         let queued = defaults.bool(forKey: "queuedPublish")
         guard !running, queued || schedule.take(at: Date(), available: true) else { return }
         if folderMode && share != nil && (connection != "Connected" || probing) {
@@ -515,6 +636,8 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func save() {
+        syncOnConnect = false
+        waitingForDiskSync = false
         automatic = false
         defaults.set(repo, forKey: "repo")
         defaults.set(library, forKey: "library")
@@ -553,10 +676,15 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
             alert.messageText = "Restore all libraries and all media?"
             alert.informativeText = "Replace local folders with snapshot " + id + ". Previous folders will remain beside them as backups."
             alert.addButton(withTitle: "Cancel")
+            if ssd != nil {
+                let destinations = [library, t3, t4].filter { !$0.isEmpty } + folders
+                alert.informativeText += "\n\n" + destinations.joined(separator: "\n")
+            }
             alert.addButton(withTitle: "Restore")
             guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
-        if command == "restore" { automatic = false }
+        if command == "restore" { automatic = false; syncOnConnect = false }
+        if ssd != nil { waitingForDiskSync = false }
         busy = true
         failed = false
         if folderMode, share != nil {
@@ -581,7 +709,8 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         message = "Checking setup…"
         history = []
         let provider: StorageProvider
-        if let remote = rclone { provider = remote }
+        if let device = ssd { provider = device }
+        else if let remote = rclone { provider = remote }
         else if let account = cloud { provider = account.provider() }
         else { provider = FolderStorage() }
         let engine = Sync(repo: folderMode ? URL(fileURLWithPath: repo, isDirectory: true) : activeState, local: URL(fileURLWithPath: library),
@@ -620,6 +749,10 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                 }
             } catch {
                 DispatchQueue.main.async {
+                    if self.ssd != nil, (error as? Failure)?.code == 8, opening != nil {
+                        self.unavailable(command, opening: opening)
+                        return
+                    }
                     self.message = (error as? Failure)?.message ?? error.localizedDescription
                     self.failed = true
                     self.busy = false
@@ -886,16 +1019,27 @@ struct Dashboard: View {
             .padding(.horizontal, 9).frame(height: 25).background(Graphite.rgb(0x45494d))
             .overlay(alignment: .top) { Graphite.rgb(0x606469).frame(height: 1) }
             HStack(spacing: 7) {
-                Image(systemName: model.folderMode ? "externaldrive" : "cloud")
-                Menu(model.rclone != nil ? "rclone" : model.cloud?.drive.rawValue ?? "Folder / SMB") {
-                    Button("Folder / SMB") { model.disconnectCloud() }
-                    Button("rclone…") { model.setupRclone() }
-                    ForEach(Drive.allCases, id: \.self) { drive in
-                        Button(drive.rawValue + "…") { model.setupCloud(drive) }
+                Image(systemName: model.folderMode || model.ssd != nil ? "externaldrive" : "cloud")
+                Menu(model.ssd != nil ? "External SSD" : model.rclone != nil ? "rclone" : model.cloud?.drive.rawValue ?? "Folder / SMB") {
+                    Button("External SSD…") { model.selectSSD() }
+                    if model.ssd != nil {
+                        Button("Previous storage") { model.leaveSSD() }
+                    } else {
+                        Button("Folder / SMB") { model.disconnectCloud() }
+                        Button("rclone…") { model.setupRclone() }
+                        ForEach(Drive.allCases, id: \.self) { drive in
+                            Button(drive.rawValue + "…") { model.setupCloud(drive) }
+                        }
                     }
                 }.frame(width: 128)
                 Spacer()
-                if !model.folderMode {
+                if model.ssd != nil {
+                    Text(model.diskName ?? "Disconnected").lineLimit(1).truncationMode(.middle)
+                    Button("Import latest…") { model.importSSD() }.disabled(model.diskName == nil)
+                        .help("Replace the selected local folders from SSD and retain their previous contents as backups.")
+                    Button { model.ejectSSD() } label: { Image(systemName: "eject.fill") }
+                        .disabled(model.diskName == nil).help("Safely eject this disk")
+                } else if !model.folderMode {
                     if let remote = model.rclone {
                         Text(remote.remote).lineLimit(1).truncationMode(.middle).help(remote.remote)
                     } else { Text("BETA").foregroundColor(Graphite.amber) }
@@ -982,7 +1126,14 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 7) {
                     setup
                     libraryList
-                    if model.rclone != nil {
+                    if model.ssd != nil {
+                        HStack {
+                            Toggle("Sync on connect", isOn: $model.syncOnConnect)
+                                .help("After a manual sync, sync both ways when the disk connects and the DJ apps are closed.")
+                            Spacer()
+                            Toggle("Auto-publish on quit and at 03:00", isOn: $model.automatic)
+                        }
+                    } else if model.rclone != nil {
                         Text("rclone beta · Publish manually from one Mac at a time.").foregroundColor(Graphite.amber)
                     } else {
                         Toggle("Auto-publish on quit and at 03:00", isOn: $model.automatic).disabled(!model.ready)

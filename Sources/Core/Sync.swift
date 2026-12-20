@@ -222,6 +222,7 @@ private func flushFile(_ url: URL) throws {
 
 public struct Sync {
     var cloud: SnapshotTransport?
+    var directSSD = false
     var capacity: (URL) throws -> UInt64 = { folder in
         let stats = try fm.attributesOfFileSystem(forPath: folder.path)
         guard let free = stats[.systemFreeSize] as? NSNumber else { throw Failure("Cannot check available storage") }
@@ -315,6 +316,15 @@ public struct Sync {
         }
     }
 
+    static func initializeRepository(_ repo: URL, identifier: UUID) throws {
+        guard try repo.exists(), try fm.contentsOfDirectory(atPath: repo.path).allSatisfy({ $0 == ".DS_Store" }) else {
+            throw Failure("Choose an empty repository directory.")
+        }
+        try repo.child("snapshots").make()
+        try repo.child("HEAD.json").save(nil as UUID?)
+        try repo.child("repository.json").save(identifier)
+    }
+
     private func transfer(_ args: [String]) throws {
         let names = media.map { $0.lastPathComponent }.sorted()
         guard Set(names.map { $0.lowercased() }).count == names.count else { throw Failure("Use unique media folder names") }
@@ -385,10 +395,7 @@ public struct Sync {
         }
         let snapshots = repo.child("snapshots")
         if args == ["init"] {
-            guard try fm.contentsOfDirectory(atPath: repo.path).isEmpty else { throw Failure("Select an empty repository directory") }
-            try snapshots.make()
-            try head.save(nil as UUID?)
-            try config.save(repository)
+            try Self.initializeRepository(repo, identifier: repository)
             report("Repository initialized")
             return
         }
@@ -684,7 +691,9 @@ public struct Sync {
             let delta = files.filter { links[$0.key] == nil }
             let cost = try storageCost(delta)
             let metadataBytes = UInt64(try JSONEncoder().encode(snapshot).count)
-            try requireSpace([(state, cost), (state, metadataBytes * 3), (snapshots, cost),
+            // A dedicated SSD already has a private, unpublished staging directory.
+            // Avoid reserving another copy of the collection on the source Mac.
+            try requireSpace([(state, directSSD ? 0 : cost), (state, metadataBytes * 3), (snapshots, cost),
                               (snapshots, metadataBytes)], capacity: capacity)
             let stage = state.child(id.uuidString)
             try check()
@@ -703,23 +712,26 @@ public struct Sync {
                     try stage.child("media").make()
                     try dir.child("media").make()
                 }
-                for root in roots {
-                    try check()
-                    report("Staging " + root.lastPathComponent)
-                    try fm.copyItem(at: root, to: stored(stage, root))
+                if !directSSD {
+                    for root in roots {
+                        try check()
+                        report("Staging " + root.lastPathComponent)
+                        try fm.copyItem(at: root, to: stored(stage, root))
+                    }
+                    guard try combined(roots.map { stored(stage, $0) }) == files else { throw Failure("Local copy changed") }
                 }
-                guard try combined(roots.map { stored(stage, $0) }) == files else { throw Failure("Local copy changed") }
                 for root in roots {
                     try check()
                     report("Uploading " + root.lastPathComponent)
-                    try fm.copyItem(at: stored(stage, root), to: stored(dir, root))
+                    try fm.copyItem(at: directSSD ? root : stored(stage, root), to: stored(dir, root))
                     try checkpoint("uploaded")
                 }
+                if directSSD { report("Verifying files on SSD…") }
                 guard try verifiedRemote(roots.map { stored(dir, $0) }, files) else { throw Failure("Upload verification failed") }
             } else {
                 let changedFiles = delta.filter { $0.value.hash != nil }
                 report("Uploading \(changedFiles.count) files · reusing \(links.count)")
-                for (path, entry) in changedFiles {
+                for (path, entry) in changedFiles where !directSSD {
                     let staged = try payloadPath(path, in: stage)
                     try fm.createDirectory(at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try fm.copyItem(at: localURL(path), to: staged)
@@ -729,7 +741,8 @@ public struct Sync {
                 for (path, entry) in changedFiles {
                     let remote = try payloadPath(path, in: dir)
                     try fm.createDirectory(at: remote.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try fm.copyItem(at: payloadPath(path, in: stage), to: remote)
+                    let input = try directSSD ? localURL(path) : payloadPath(path, in: stage)
+                    try fm.copyItem(at: input, to: remote)
                     try checkpoint("uploaded")
                     guard let copy = try scan(remote)[""], copy.hash == entry.hash, copy.size == entry.size else {
                         throw Failure("Upload verification failed")

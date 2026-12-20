@@ -936,3 +936,96 @@ extension SyncTests {
         wait(for: [done], timeout: 90)
     }
 }
+
+extension SyncTests {
+    func testSSDIdentityAndRemount() throws {
+        try fixture { a, _ in
+            let root = a.repo.deletingLastPathComponent()
+            let volume = UUID()
+            let ssd = ExternalSSD(volume: volume, path: ["repo"], repository: try a.repo.child("repository.json").read())
+            XCTAssertThrowsError(try ssd.resolve([root]) { _ in UUID() })
+            XCTAssertThrowsError(try ssd.resolve([root, root]) { _ in volume })
+            let other = root.child("Remounted-1")
+            try other.make()
+            try fm.moveItem(at: a.repo, to: other.child("repo"))
+            let result = try ssd.resolve([root, other]) { $0 == root ? nil : volume }
+            XCTAssertEqual(result.folder.path, other.child("repo").path)
+            try other.child("repo/repository.json").save(UUID())
+            XCTAssertThrowsError(try ssd.resolve([other]) { _ in volume })
+            XCTAssertThrowsError(try ssd.resolve([]) { _ in volume })
+            XCTAssertFalse(fm.fileExists(atPath: a.repo.path))
+        }
+    }
+
+    func testSSDImportPreservesStudioAndNAS() throws {
+        try fixture { gig, studio in
+            let folder = gig.repo.deletingLastPathComponent().child("SSD")
+            try folder.make()
+            try Sync.initializeRepository(folder, identifier: UUID())
+            let ssd = ExternalSSD(volume: UUID(), path: ["SSD"], repository: try folder.child("repository.json").read())
+            let nasState = try Data(contentsOf: studio.state.child("state.json"))
+            func endpoint(_ source: Sync) -> Sync {
+                Sync(repo: source.repo, local: source.local, state: source.state.child(ssd.directory),
+                     media: source.media, report: { _ in }, check: {})
+            }
+            let a = endpoint(gig), b = endpoint(studio)
+            XCTAssertThrowsError(try ssd.transfer(a, ["onMount"], folder: folder))
+            try ssd.transfer(a, ["push"], folder: folder)
+            let id: UUID = try folder.child("HEAD.json").read()
+            XCTAssertThrowsError(try ssd.transfer(b, ["pull"], folder: folder))
+            try assertVersion(studio, 1)
+            try ssd.transfer(b, ["restore", id.uuidString], folder: folder)
+            try assertVersion(studio, 2)
+            let backups = try fm.contentsOfDirectory(at: studio.local.deletingLastPathComponent(),
+                includingPropertiesForKeys: nil).filter { $0.lastPathComponent.hasPrefix("RB-Backup-") }
+            XCTAssertEqual(backups.count, 2)
+            for url in backups {
+                let name = url.lastPathComponent.hasSuffix("-0") ? "song.wav" : "master.db"
+                XCTAssertEqual(try Data(contentsOf: url.child(name)), Data([1]))
+            }
+            try ssd.transfer(b, ["verify"], folder: folder)
+            try writeVersion(studio, 3)
+            try ssd.transfer(b, ["onMount"], folder: folder)
+            try ssd.transfer(a, ["onMount"], folder: folder)
+            try assertVersion(gig, 3)
+            XCTAssertEqual(try Data(contentsOf: studio.state.child("state.json")), nasState)
+            try writeVersion(studio, 4)
+            try writeVersion(gig, 5)
+            try ssd.transfer(b, ["push"], folder: folder)
+            XCTAssertThrowsError(try ssd.transfer(a, ["onMount"], folder: folder))
+            try assertVersion(gig, 5)
+        }
+    }
+
+    func testSSDRejectsNonemptySetupAndPendingRecovery() throws {
+        try fixture { a, _ in
+            XCTAssertThrowsError(try Sync.initializeRepository(a.repo, identifier: UUID()))
+            let ssd = ExternalSSD(volume: UUID(), path: ["repo"], repository: try a.repo.child("repository.json").read())
+            let journal = a.state.child("pending.json")
+            try Data([0]).write(to: journal)
+            XCTAssertThrowsError(try ssd.transfer(a, ["onMount"], folder: a.repo))
+            XCTAssertTrue(try journal.exists())
+        }
+    }
+}
+
+extension SyncTests {
+    func testDirectSSDDetectsSourceChangeBeforePublication() throws {
+        try fixture { gig, _ in
+            let folder = gig.repo.deletingLastPathComponent().child("SSD")
+            try folder.make()
+            let id = UUID()
+            try Sync.initializeRepository(folder, identifier: id)
+            let ssd = ExternalSSD(volume: UUID(), path: ["SSD"], repository: id)
+            var source = Sync(repo: folder, local: gig.local, state: gig.state.child(ssd.directory),
+                              media: gig.media, report: { _ in }, check: {})
+            source.checkpoint = { step in
+                if step == "uploaded" { try Data([8]).write(to: gig.media[0].child("song.wav")) }
+            }
+            XCTAssertThrowsError(try ssd.transfer(source, ["push"], folder: folder))
+            let head: UUID? = try folder.child("HEAD.json").read()
+            XCTAssertNil(head)
+            XCTAssertTrue(try fm.contentsOfDirectory(atPath: folder.child("snapshots").path).isEmpty)
+        }
+    }
+}
