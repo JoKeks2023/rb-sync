@@ -1,63 +1,70 @@
 ---
 import '../style.css'
+import Changelog from '../Changelog.astro'
+import Feed from '../Feed'
+import { repo } from '../github'
 
-const repo = 'https://github.com/JoKeks2023/rb-sync'
-const revision = '55c6b0a3005dfb0f6a08588947abad81e529e31a'
-const docs = repo + '/blob/' + revision + '/'
-const changes = [
-  ['0.2.0', '24c949a', 'Neues RB-Icon und Aktivitätsanzeige in der Menüleiste.'],
-  ['0.2.0', '3dd844f', 'Xcode baut die App, drei Dock-Launcher und das CLI gemeinsam.'],
-  ['0.1.0', '1dd1683', 'Dock-Launcher laden vor dem Start die aktuelle Bibliothek.'],
-  ['0.1.0', 'd18a036', 'Optionales Publish nach dem Beenden und über Nacht.'],
-  ['0.1.0', '40cde06', 'Traktor Pro 3 und 4 können dieselben Musikordner verwenden.'],
+const pages = [
+  ['/', 'Home'],
+  ['/downloads/', 'Downloads'],
+  ['/dokumentation/', 'Dokumentation'],
+  ['/changelog/', 'Changelog'],
 ]
+export function getStaticPaths() {
+  return [undefined, 'downloads', 'dokumentation', 'changelog'].map(slug => ({params: {slug}}))
+}
+const page = Astro.params.slug ? '/' + Astro.params.slug + '/' : '/'
+const home = page === '/'
+const docs = repo + '/blob/main/'
 ---
 <!doctype html>
 <html lang="de">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>RB Sync – Download und Dokumentation für macOS</title>
+    <title>{home ? 'RB Sync – Downloads und Dokumentation für macOS' : 'RB Sync – ' + pages.find(([url]) => url === page)?.[1]}</title>
     <meta name="description" content="rekordbox, Traktor und Musikordner über ein NAS zwischen Macs synchronisieren. Quellcode, Einrichtung, Wiederherstellung und Versionsverlauf." />
     <link rel="icon" href="/rb.svg" />
   </head>
   <body id="home">
     <header class="flex items-center">
       <img src="/rb.svg" alt="" width="50" height="50" />
-      <h1>RB SYNC</h1>
-      <div class="build ml-auto"><b>0.2.0</b> <span>Experimentell</span></div>
+      <h1><a href="/">RB SYNC</a></h1>
+      <div class="ml-auto"><Feed client:load view="header" /></div>
     </header>
     <nav aria-label="Hauptnavigation">
-      <a href="#home">Home</a>
-      <a href="#download">Download</a>
-      <a href="#doku">Dokumentation</a>
-      <a href="#changelog">Changelog</a>
+      {pages.map(([url, label]) => <a href={url} aria-current={page === url ? 'page' : undefined}>{label}</a>)}
       <a href={repo}>GitHub ↗</a>
     </nav>
+    <noscript><p class="note">Ohne JavaScript findest du <a href={repo + '/releases'}>Downloads und Versionshinweise auf GitHub</a>.</p></noscript>
     <main>
       <div class="left">
+      {page === '/changelog/' && <Changelog compact={false} />}
+      {(home) && (
       <section id="overview">
         <h2>Übersicht</h2>
         <div class="content">
           <h3>DJ-Bibliotheken zwischen Macs synchronisieren</h3>
           <p>RB Sync speichert deine rekordbox-Bibliothek, optionale Traktor-Ordner und Musik gemeinsam auf dem NAS. Der zweite Mac lädt diese Version als lokale Kopie. Der erste Mac kann dabei ausgeschaltet bleiben.</p>
           <div class="flex flex-wrap gap-2">
-            <a class="button primary" href={repo + '/archive/' + revision + '.zip'} download>
+            <a class="button primary" href="/downloads/">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 1v9M4 6l4 4 4-4M2 10v4h12v-4"/></svg>
-              Quellcode (ZIP)
+              Downloads
             </a>
-            <a class="button" href="#doku">Einrichtung</a>
+            <a class="button" href="/dokumentation/">Einrichtung</a>
           </div>
         </div>
       </section>
+      )}
+      {(home || page === '/downloads/') && (
       <section id="download">
-        <h2>Download</h2>
-        <table>
-          <thead><tr><th>Version</th><th>Stand</th><th>Format</th><th>Build</th></tr></thead>
-          <tbody><tr><td>0.2.0</td><td>Entwicklung</td><td><a href={repo + '/archive/' + revision + '.zip'}>ZIP ↓</a></td><td>Xcode</td></tr></tbody>
-        </table>
+        <h2>Downloads</h2>
+        <Feed client:load view="downloads" compact={home} />
+        {home && <a class="more" href="/downloads/">Alle Versionen und Installation →</a>}
+        <h2>Entwicklungsstand</h2>
         <div class="content">
-          <p>Bislang gibt es nur den Quellcode. Eine fertige App wurde noch nicht als <a href={repo + '/releases'}>Release</a> veröffentlicht.</p>
+          <a href={repo + '/archive/refs/heads/main.zip'}>Quellcode von main (ZIP) ↓</a>
+          <p>Zum Selbstbauen mit Xcode.</p>
           <h4>Installation</h4>
           <ol>
             <li>ZIP entpacken und <code>RBSync.xcodeproj</code> in Xcode öffnen.</li>
@@ -67,6 +74,8 @@ const changes = [
           <a href={docs + 'INSTALLATION.md'}>Bauanleitung auf GitHub ↗</a>
         </div>
       </section>
+      )}
+      {(home || page === '/dokumentation/') && (
       <section id="doku">
         <h2>Dokumentation</h2>
         <p class="note warning">Nur auf einem Mac gleichzeitig arbeiten. Vor dem Sync beide DJ-Apps auf beiden Macs schließen. Zuerst mit Kopien testen und ein separates Backup behalten.</p>
@@ -77,27 +86,28 @@ const changes = [
             <li>Auf dem zweiten Mac dieselbe Freigabe auswählen. Die Initialisierung überspringen.</li>
           </ol>
         </details>
-        <details>
+        <details open={!home}>
           <summary>Ordner konfigurieren</summary>
           <p>Den gesamten rekordbox-Ordner auswählen. Für Traktor 3 und 4 jeweils eigene Stammordner mit <code>collection.nml</code> angeben. Musikordner vor dem ersten Publish hinzufügen. Auf dem zweiten Mac leere Ziele mit denselben Ordnernamen wählen.</p>
           <p>Absolute Musikpfade wie <code>/Volumes/DJ/Tracks</code> identisch halten. RB Sync schreibt Datenbankverweise nicht um.</p>
         </details>
-        <details>
+        <details open={!home}>
           <summary>Synchronisieren mit Publish und Pull</summary>
           <p>Nach dem Schließen der DJ-Apps warten, bis alle Schreibvorgänge beendet sind. Auf dem ersten Mac <strong>Publish</strong> wählen und auf die Snapshot-ID warten. Auf dem zweiten Mac mit <strong>Pull</strong> laden. Unter <strong>Status</strong> prüfen, ob Base und HEAD übereinstimmen. Anschließend die Wiedergabe testen.</p>
           <p>Vor der nächsten Sitzung <strong>Sync Now</strong> im Menü der App ausführen. Erst nach erfolgreichem Abschluss die DJ-Software öffnen.</p>
         </details>
-        <details>
+        <details open={!home}>
           <summary>Backup und Wiederherstellung</summary>
           <p>Jede Version ist eine vollständige Kopie. Genügend Platz für Verlauf und Backups einplanen. Auf dem NAS liegen die Dateien unverschlüsselt.</p>
           <p>Vor dem Wiederherstellen alle lokalen Ordner separat sichern. In <strong>History</strong> die Version prüfen. <strong>Restore</strong> ersetzt alle ausgewählten Ordner und behält die vorherigen daneben als <code>RB-Backup-*</code>. Erst nach Prüfung mit <strong>Publish</strong> als neuen Stand veröffentlichen.</p>
         </details>
-        <details>
+        <details open={!home}>
           <summary>Fehler und Konflikte</summary>
           <p><strong>NAS nicht erreichbar:</strong> Freigabe und Zugriffsrechte prüfen. Bei fehlender Verbindung nicht erneut initialisieren.</p>
           <p><strong>Beide Macs geändert:</strong> Beide Kopien unabhängig sichern. RB Sync führt Änderungen nicht zusammen. Den Verlauf vergleichen und erst dann eine Version wiederherstellen.</p>
         </details>
       </section>
+      )}
       </div>
       <aside>
       <section id="system">
@@ -113,19 +123,14 @@ const changes = [
         </table>
         <p class="note">Tests mit macOS 12 und 13, SMB-Freigaben und echter rekordbox-Wiedergabe stehen noch aus.</p>
       </section>
-      <section id="changelog">
-        <h2>Changelog</h2>
-        <p class="note">Entwicklungsverlauf vom <time datetime="2026-12-20">20.12.2026</time></p>
-        {changes.map(([version, hash, text]) => (
-          <article>
-            <div><strong>{version}</strong><a href={repo + '/commit/' + hash}>{hash}</a></div>
-            <p>{text}</p>
-          </article>
-        ))}
-        <a class="more" href={repo + '/commits/main/'}>Alle Änderungen ↗</a>
-      </section>
+      {home && <Changelog compact />}
+      {!home && <section>
+        <h2>Weitere Seiten</h2>
+        {pages.filter(([url]) => url !== page).map(([url, label]) => <a class="row" href={url}>{label}</a>)}
+      </section>}
       <section id="github">
         <h2>GitHub</h2>
+        <a class="row" href={repo + '/releases'}>GitHub Releases</a>
         <a class="row" href={repo}>JoKeks2023/rb-sync</a>
         <a class="row" href={repo + '/issues'}>Fehler melden</a>
         <a class="row" href={docs + 'CONTRIBUTING.md'}>Mitwirken</a>

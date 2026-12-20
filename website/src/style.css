@@ -66,10 +66,8 @@ nav a, .button {
 nav a { padding: 9px 24px }
 nav a:last-child { margin-left: auto; border-left: 1px solid var(--line) }
 nav a:hover, .button:hover { background: #53585d }
-body:not(:has(section:target)) nav a:first-child,
-body:has(#download:target) [href="#download"],
-body:has(#doku:target) nav [href="#doku"],
-body:has(#changelog:target) [href="#changelog"] {
+h1 a { color: inherit; text-decoration: none }
+nav a[aria-current] {
   background: #202225;
   box-shadow: inset 0 3px var(--amber);
   color: var(--amber);
@@ -149,3 +147,12 @@ footer a { color: var(--label); text-decoration: none }
   td, th { padding: 7px; font-size: 12px }
   .content { padding: 12px }
 }
+
+main > *, article { min-width: 0; overflow-wrap: anywhere }
+article div.files { display: grid; gap: 8px; margin: 10px 0 0; font: inherit }
+.files a, article strong a { color: #ffc073 }
+article a:hover { color: white }
+.notes, .excerpt { white-space: pre-wrap }
+.excerpt { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden }
+article time { flex-shrink: 0; color: var(--label) }
+article div { gap: 8px }
