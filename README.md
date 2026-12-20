@@ -1,96 +1,101 @@
 <div align="center">
 
+<img src="Resources/AppIcon.svg" width="112" height="112" alt="RB Sync">
+
 # RB Sync
 
-**Prepare on one Mac. Play on the other.**
+**Prepare a set on one Mac. Pick it up on the other.**
 
-A native macOS app for moving rekordbox, Traktor Pro 3 / 4 and shared music folders together through a NAS.
+Sync rekordbox, Traktor Pro 3 / 4 and shared music folders through your NAS.
 
-![macOS 12+](https://img.shields.io/badge/macOS-12%2B-24292f?logo=apple)
-![SwiftUI](https://img.shields.io/badge/SwiftUI-native-5064de?logo=swift&logoColor=white)
-![Experimental](https://img.shields.io/badge/status-experimental-d97706)
-[![MIT](https://img.shields.io/badge/license-MIT-168579)](LICENSE)
+`macOS 12+` &nbsp; `SwiftUI + CLI` &nbsp; `Pre-release` &nbsp; `MIT`
 
-[Build the app](INSTALLATION.md) · [CLI guide](USAGE.md) · [How it works](ARCHITECTURE.md) · [Contribute](CONTRIBUTING.md)
+[Build in Xcode](INSTALLATION.md) · [First sync](#first-sync) · [Dock launchers](#dock-launchers) · [v1 checklist](V1.md)
 
 </div>
 
 ---
 
-Keep a working copy on each Mac. When you finish preparing a set, publish the entire library and selected media folders as one version. The other Mac can pick it up even when the first is powered off.
+Each Mac keeps a local library. When you finish a session, **Publish** saves the entire setup as one version on a mounted share. **Pull** retrieves that version on the next Mac, even if the first Mac is off.
 
-```mermaid
-flowchart LR
-    A["Studio Mac"] <-->|Publish / Pull| N[("NAS · version history")]
-    N <-->|Publish / Pull| B["Gig Mac"]
+```text
+ Studio Mac                NAS                  Gig Mac
+ ┌──────────┐         ┌──────────────┐         ┌──────────┐
+ │ Library  │ Publish │ Snapshot 003 │  Pull   │ Library  │
+ │ + tracks │ ──────► │ Snapshot 002 │ ──────► │ + tracks │
+ └──────────┘         │ Snapshot 001 │         └──────────┘
+                      └──────────────┘
 ```
 
-> [!IMPORTANT]
-> Use one Mac at a time. Close rekordbox and Traktor on both Macs before syncing and wait for writes to finish. Try disposable copies first and keep a separate backup. Test playback before a gig.
+> [!WARNING]
+> **Edit on one Mac at a time.** RB Sync can check which apps are running locally. It cannot see a session on the other Mac. This is a pre-release build. Start with disposable copies, keep an independent backup and test playback before a gig.
 
-## Set up both Macs
+## First sync
 
-| | Studio Mac | Gig Mac |
-|---|---|---|
-| **Shared repository** | Choose an empty folder on your mounted NAS. Click **Initialize**. | Choose the same share. Skip initialization. |
-| **Local library** | Select the complete rekordbox folder. | Select an empty destination for your first test. |
-| **Media folders** | Add each music folder before your first publish. | Add empty local folders with the same names. |
-| **First transfer** | Click **Publish** and wait for the snapshot ID. | Click **Pull** and check your tracks. |
+[Build the four apps in Xcode](INSTALLATION.md) and mount the same private NAS share on both Macs. Close rekordbox and Traktor. Start on the Mac that already has the set you want to transfer.
 
-**Keep absolute track paths identical.** A folder such as `/Volumes/DJ/Tracks` should have the same location on both Macs. RB Sync matches folders by unique name and preserves their contents. It does not rewrite paths inside proprietary databases. Different home directories or volume names may require relocation in rekordbox.
+| In RB Sync | First Mac | Second Mac |
+| :--- | :--- | :--- |
+| **NAS** | Select an empty folder and click **Initialize** once. | Select the same folder. Skip initialization. |
+| **rekordbox** | Select the full library. The default is `~/Library/Pioneer/rekordbox`. | Choose an empty local destination. |
+| **Traktor Pro 3 / 4** | For each version you use, select its root containing `collection.nml`. | Select a separate empty folder for each matching version. |
+| **Media** | Add each music folder once, even if both apps use it. | Create and select empty folders with matching names. |
+| **Transfer** | Click **Publish**. Wait for the snapshot ID. | Click **Pull**. Confirm that **Status** shows matching Base and HEAD IDs. |
 
-Choose separate, non-overlapping folders. The media folder names are fixed at first publication. Changing the set requires a fresh repository and local state. The desktop app uses one state directory per user.
+Use separate folders that do not contain one another. Keep **absolute track paths identical** on both Macs. For example, mount the music volume as `/Volumes/DJ/Tracks` on each machine. RB Sync copies the databases unchanged. It cannot repair references to different usernames or volume names.
 
-## Add Traktor Pro 3 or 4
-
-Choose the active [Native Instruments Root Directory](https://support.native-instruments.com/support/solutions/articles/69000879521-traktor-error-message-could-not-initialize-traktor-with-root-directory-set-to-) containing `collection.nml` in the matching Traktor row. Leave unused versions blank. Each version gets a separate folder. RB Sync copies the entire directory, including settings and backups. Match software versions and check audio and controller settings on both Macs.
-
-**Add your music once** under Shared media folders. Both DJ apps should reference that same location. Each snapshot stores one copy of each selected folder. Collections, playlists and cues stay in their original formats. There is no cross-app conversion.
-
-Already using RB Sync? Update both Macs first. On the up-to-date Mac, add the profiles and click **Publish**. On the other Mac choose empty destination folders for the new profiles and click **Pull**. Preserve existing collections separately before switching. Removing a published profile or restoring a snapshot with different profiles is blocked.
+Before switching back, check a familiar playlist, play a track, inspect a hot cue and verify the beatgrid. Then close the DJ apps, publish from the second Mac and pull on the first.
 
 ## Dock launchers
 
-Keep **RB Sync.app** and its three launchers together in one folder. Open RB Sync and click **Dock Apps…** to reveal them in Finder. Drag the launchers you use to the app side of the Dock.
+Keep the four apps together. Click **Dock Apps…** in RB Sync and drag the launchers you use to the Dock.
 
-| Badge | Opens after a successful pull |
-| --- | --- |
-| Blue **RB** | rekordbox |
-| Purple **T3** | Traktor Pro 3 |
-| Orange **T4** | Traktor Pro 4 |
+| Launcher | Opens after a successful pull |
+| :--- | :--- |
+| 🟦 **RB** | rekordbox |
+| 🟪 **T3** | Traktor Pro 3 |
+| 🟧 **T4** | Traktor Pro 4 |
 
-Choose the original DJ application the first time you use each launcher. If it is already running, clicking its configured launcher brings it forward. The original Dock icons still bypass sync. Remove those shortcuts if you want to avoid accidental direct starts. The actual DJ app may show a separate Dock icon while running.
+Choose the original DJ application the first time. Option-click **Pull & Open** to change it. If the configured app is already running, the launcher brings it forward. Opening the original app directly bypasses the pull.
 
-## Automatic sync
+### After a session
 
-After the first manual sync, enable **Auto-publish** on each Mac and leave RB Sync running in the menu bar. Mount the share before starting a session.
+**Manual** · Close both DJ apps, let writes finish and click **Publish**. Wait for success before switching Macs. Use **Pull** on the next Mac. **Sync Now** can also publish pending local changes when your base is current.
 
-- **Start** with a Dock launcher or **Pull & Open** in the window or waveform menu. Choose the corresponding application once. Option-click to change it. A failed pull blocks launch. Direct launches from Finder or the Dock bypass the preflight.
-- **Quit** the DJ application. RB Sync waits at least 15 seconds and checks that both DJ apps are closed locally. If anything changed, it publishes a complete new snapshot. Wait for publication to finish before switching Macs.
-- **Overnight**, RB Sync attempts one check between 03:00 and 06:00 local time while awake and idle. It does not wake the Mac. Errors appear in the app. Retry manually if the NAS was unavailable.
-- **After changing folders or restoring**, review the setup and re-enable automation.
+**Automatic** · After your first successful sync, enable **Auto-publish** and keep RB Sync running. It waits at least 15 seconds after quitting a DJ app and checks that both are closed locally. It also checks once between 03:00 and 06:00 local time if the Mac is awake. Changing folders or restoring turns automation off.
 
-The NAS stores a linear history. A publish never changes another Mac's active files. RB Sync cannot tell whether the other Mac is editing. If both Macs edit the same base, the first successful publication advances HEAD. The second Mac keeps its local edits and stops for manual recovery. It does not create a remote branch or merge databases.
+The menu bar shows transfer arrows when idle, an hourglass during work and a warning triangle on error. Hover for the latest message. Confirm publication before shutting down.
 
-## Switching Macs manually
+## What gets copied?
 
-1. **Before opening either DJ app**, mount the share and choose **Sync Now** from the waveform menu. Wait for success.
-2. **After closing both apps**, click **Publish**. A change to media alone also creates a new snapshot.
-3. **If both Macs changed**, stop and preserve both copies. Review **History** and explicitly restore a version. Restore replaces every selected folder and keeps the previous ones beside them as `RB-Backup-*`. Publish again to make the restored version current.
+| Included in every snapshot | Outside the snapshot |
+| :--- | :--- |
+| Entire rekordbox folder, including databases, artwork and analysis | Drivers, licenses and settings stored elsewhere |
+| Selected Traktor roots, including collections, settings and backups | Conversion of playlists or cues between DJ apps |
+| One full copy of each selected media folder | Music outside those folders |
 
-## What travels with a snapshot?
+Each version includes a SHA-256 manifest. Plan space for full snapshots, staging and local backups. History is retained indefinitely. Files and manifests are stored in plaintext on the share.
 
-| Included | Outside the snapshot |
-|---|---|
-| Entire local rekordbox folder, including databases, artwork and analysis files | Music outside the selected folders |
-| Selected Traktor root directories | Traktor data outside the selected roots and media folders |
-| All files and subfolders in each selected media folder | Audio drivers, hardware, licenses and settings stored elsewhere |
-| SHA-256 manifest, sizes, permissions and parent ID | RB Sync preferences and device state |
+<details>
+<summary><strong>Adding Traktor to an existing setup</strong></summary>
 
-Each revision is a full copy. Budget space for staging, backups and history. No automatic cleanup runs. Treat the NAS as private storage. Files and manifests are unencrypted.
+Update both Macs first. On the current Mac, select the new Traktor root and click **Publish**. On the other Mac, choose an empty destination for the new profile and click **Pull**. Match DJ software versions and check local controller and audio settings.
 
-## Compatibility and limits
+The media folder set is fixed at first publication. Changing it needs a new repository and local state. The desktop app uses one state directory per user. Removing a published Traktor profile or restoring across different profile sets is blocked.
 
-The deployment target is macOS 12. The current build has been exercised on Apple Silicon with synthetic local data. Intel, macOS 12 and 13, real SMB mounts and real rekordbox playback still need validation. Replacing several folders is a sequence of individual swaps. After a crash, inspect every folder before opening rekordbox.
+</details>
 
-RB Sync is an independent community project, unaffiliated with AlphaTheta or Pioneer DJ. Released under the [MIT License](LICENSE).
+## When something goes wrong
+
+| Situation | What to do |
+| :--- | :--- |
+| NAS offline | Keep the DJ apps closed. Reconnect the original share and retry. Never initialize a replacement over an unavailable share. |
+| Both Macs changed | Preserve both local copies. The first successful publish advances HEAD. The other Mac keeps its edits locally. There is no automatic database merge or remote conflict branch. |
+| Wrong version | Open **History**, choose **Restore…** and review the selection. This replaces all selected folders. Previous folders remain beside them as `RB-Backup-*`. Publish the restored version to make it current. |
+| Interrupted restore | Keep the DJ apps closed. Inspect every destination and adjacent backup before retrying. A crash between folder swaps can leave a mixed setup. See [recovery notes](ARCHITECTURE.md). |
+
+## Project
+
+[Installation](INSTALLATION.md) · [CLI reference](USAGE.md) · [Snapshot protocol](ARCHITECTURE.md) · [Release checklist](V1.md) · [Contributing](CONTRIBUTING.md)
+
+RB Sync is an independent community project, unaffiliated with AlphaTheta, Pioneer DJ or Native Instruments. Released under the [MIT License](LICENSE).
