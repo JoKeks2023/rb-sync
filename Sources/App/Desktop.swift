@@ -76,6 +76,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     func applicationDidFinishLaunching(_ notification: Notification) {
         window = NSWindow(contentViewController: NSHostingController(rootView: Dashboard(model: self)))
         window.title = "RB Sync"
+        window.appearance = NSAppearance(named: .darkAqua)
         window.isReleasedWhenClosed = false
         window.center()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -332,108 +333,212 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     }
 }
 
+private enum Graphite {
+    static func rgb(_ value: Int) -> Color {
+        Color(.sRGB, red: Double(value >> 16) / 255,
+              green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
+    }
+    static let canvas = rgb(0x222528)
+    static let panel = rgb(0x303337)
+    static let bar = rgb(0x292c2f)
+    static let line = rgb(0x17191b)
+    static let text = rgb(0xe2e4e6)
+    static let muted = rgb(0xb6bcc1)
+    static let amber = rgb(0xffad48)
+}
+
+private struct UtilityButton: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    var primary = false
+    var selected = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let face = primary ? Graphite.rgb(0xefa543) : selected ? Graphite.canvas : Graphite.rgb(0x41454a)
+        let ink = primary ? Graphite.line : selected ? Graphite.amber : Graphite.text
+        return configuration.label
+            .font(.system(size: 12, weight: .semibold)).lineLimit(1)
+            .foregroundColor(ink)
+            .padding(.horizontal, 9).frame(minHeight: 23)
+            .background(face)
+            .overlay(alignment: .top) {
+                Rectangle().fill(selected ? Graphite.amber : Color.white.opacity(0.13))
+                    .frame(height: selected ? 3 : 1)
+            }
+            .overlay(Rectangle().strokeBorder(Graphite.line, lineWidth: configuration.isPressed ? 2 : 1))
+            .opacity(enabled ? 1 : 0.55)
+            .contentShape(Rectangle())
+    }
+}
+
 struct Dashboard: View {
     @ObservedObject var model: Desktop
     @State private var history = false
+    private var version: String {
+        let info = Bundle.main.infoDictionary
+        let release = info?["CFBundleShortVersionString"] as? String ?? "dev"
+        let build = info?["CFBundleVersion"] as? String ?? "–"
+        return "v" + release + " (" + build + ")"
+    }
 
-    func row(_ title: String, _ path: String, _ icon: String) -> some View {
+    private var header: some View {
+        HStack(spacing: 8) {
+            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 30, height: 30)
+                .accessibilityHidden(true)
+            Text("RB Sync").font(.system(size: 19, weight: .bold)).foregroundColor(.white)
+            Text(version).font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundColor(Graphite.muted)
+            Spacer()
+            Rectangle().fill(model.failed ? Color.red : Graphite.amber).frame(width: 7, height: 7)
+            Text(model.busy ? "WORKING" : model.failed ? "CHECK STATUS" : model.repo.isEmpty ? "SETUP" : "IDLE")
+                .tracking(0.7).font(.system(size: 10, weight: .semibold))
+        }
+        .padding(.horizontal, 12).frame(height: 40).background(Graphite.rgb(0x36393c))
+    }
+
+    private var commands: some View {
+        HStack(spacing: 4) {
+            HStack(spacing: 4) {
+                Button("Sync Now") { model.run("sync") }.buttonStyle(UtilityButton(primary: true))
+                Button("Pull") { model.run("pull") }
+                Button("Publish") { model.run("push") }
+                Button("Status") { model.run("status") }
+            }.disabled(!model.ready)
+            Spacer(minLength: 4)
+            Button("Dock Apps…") { model.revealDockApps() }
+                .help("Reveal launchers in Finder. Drag them to your Dock.")
+        }.padding(.horizontal, 8).frame(height: 34).background(Graphite.bar)
+    }
+
+    private func row(_ title: String, _ path: String, _ icon: String) -> some View {
         HStack(spacing: 7) {
-            Image(systemName: icon).foregroundColor(.accentColor).frame(width: 17)
+            Image(systemName: icon).foregroundColor(Graphite.muted).frame(width: 16)
             Text(title == "Shared repository" ? "NAS" : title)
-                .fontWeight(.medium).frame(width: 90, alignment: .leading)
+                .fontWeight(.medium).frame(width: 85, alignment: .leading)
+            Rectangle().fill(Graphite.line).frame(width: 1)
             Button { model.choose(title) } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Text(path.isEmpty ? "Choose folder…" : (path as NSString).abbreviatingWithTildeInPath)
                         .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "folder").foregroundColor(.accentColor)
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain).foregroundColor(.secondary).help(path.isEmpty ? "Choose folder" : path)
+                    Image(systemName: "folder").foregroundColor(Graphite.amber)
+                }.frame(height: 25).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).foregroundColor(path.isEmpty ? Graphite.amber : Graphite.text)
+            .accessibilityLabel("Choose " + title + " folder").help(path.isEmpty ? "Choose folder" : path)
             if title.hasPrefix("Traktor") && !path.isEmpty {
                 Button {
                     if title == "Traktor Pro 3" { model.t3 = "" } else { model.t4 = "" }
                     model.save()
-                } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plain).help("Clear profile")
+                } label: { Image(systemName: "xmark.circle") }
+                    .buttonStyle(.plain).help("Clear profile").accessibilityLabel("Clear " + title)
             }
             if title == "Shared repository" {
-                Button("Initialize") { model.run("init") }.disabled(!model.ready)
+                Button { model.run("init") } label: { Text("Initialize").frame(width: 78) }.disabled(!model.ready)
             } else {
-                Button("Pull & Open") { model.launch(title) }
+                Button { model.launch(title) } label: { Text("Pull & Open").frame(width: 78) }
                     .disabled(path.isEmpty || !model.ready)
                     .help("Option-click to choose another app")
             }
-        }.frame(height: 27)
+        }
+        .padding(.horizontal, 7).frame(height: 29)
+        .overlay(alignment: .top) { Graphite.line.frame(height: 1) }
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 5) {
-                Button("Sync Now") { model.run("sync") }.buttonStyle(.borderedProminent)
-                Button("Pull") { model.run("pull") }
-                Button("Publish") { model.run("push") }
-                Button("Status") { model.run("status") }
+    private var setup: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 7) {
+                Graphite.amber.frame(width: 3, height: 10)
+                Text("LIBRARIES").tracking(1).font(.system(size: 11, weight: .bold))
                 Spacer()
                 Toggle("DJ icons", isOn: $model.useDJIcons)
                     .help("Use installed DJ app icons with a sync badge. Turn off to remove custom Finder icons before strict signature checks.")
-                Button("Dock Apps…") { model.revealDockApps() }
-                    .help("Reveal launchers in Finder. Drag them to your Dock.")
-                    .disabled(model.busy)
             }
-            Divider()
-            VStack(spacing: 0) {
-                row("Shared repository", model.repo, "externaldrive")
-                row("rekordbox", model.library, "music.note.list")
-                row("Traktor Pro 3", model.t3, "record.circle")
-                row("Traktor Pro 4", model.t4, "record.circle")
-            }
-            Divider()
-            HStack {
-                Picker("", selection: $history) {
-                    Text("Media (\(model.folders.count))").tag(false)
-                    Text("History").tag(true)
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 192)
-                    .onChange(of: history) { if $0 { model.run("history") } }
+            .padding(.horizontal, 9).frame(height: 25).background(Graphite.rgb(0x45494d))
+            .overlay(alignment: .top) { Graphite.rgb(0x606469).frame(height: 1) }
+            row("Shared repository", model.repo, "externaldrive")
+            row("rekordbox", model.library, "music.note.list")
+            row("Traktor Pro 3", model.t3, "record.circle")
+            row("Traktor Pro 4", model.t4, "record.circle")
+        }.background(Graphite.panel).border(Graphite.line)
+    }
+
+    private var libraryList: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Button { history = false } label: {
+                    Text("Media (\(model.folders.count))").frame(height: 29)
+                }.buttonStyle(UtilityButton(selected: !history))
+                Button {
+                    history = true
+                    model.run("history")
+                } label: { Text("History").frame(height: 29) }
+                    .buttonStyle(UtilityButton(selected: history)).disabled(!model.ready)
                 Spacer()
                 if history {
-                    Button("Refresh") { model.run("history") }.disabled(!model.ready)
+                    Button("Refresh") { model.run("history") }.disabled(!model.ready).padding(.trailing, 5)
                 } else {
-                    Button("Add Folder…") { model.choose("Media folder") }
+                    Button("Add Folder…") { model.choose("Media folder") }.padding(.trailing, 5)
                 }
-            }
+            }.background(Graphite.bar)
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
+                LazyVStack(alignment: .leading, spacing: 5) {
                     if history {
+                        if model.history.isEmpty && !model.busy {
+                            Text("No snapshots loaded").foregroundColor(Graphite.muted)
+                        }
                         ForEach(model.history, id: \.self) { line in
                             HStack {
                                 Text(String(line.prefix(8))).font(.caption.monospaced()).help(line)
-                                Text(String(line.dropFirst(36))).foregroundColor(.secondary)
+                                Text(String(line.dropFirst(36))).foregroundColor(Graphite.muted)
                                 Spacer()
                                 Button("Restore…") { model.run("restore", id: String(line.prefix(36))) }
                             }
                         }
                     } else {
-                        if model.folders.isEmpty { Text("No shared media folders").foregroundColor(.secondary) }
+                        if model.folders.isEmpty {
+                            Text("No shared media folders").foregroundColor(Graphite.muted)
+                        }
                         ForEach(model.folders, id: \.self) { path in
                             HStack {
-                                Label(path, systemImage: "folder").lineLimit(1).truncationMode(.middle).help(path)
+                                Image(systemName: "folder").foregroundColor(Graphite.amber)
+                                Text(path).lineLimit(1).truncationMode(.middle).help(path)
                                 Spacer()
                                 Button { model.folders.removeAll { $0 == path }; model.save() } label: {
                                     Image(systemName: "minus.circle")
-                                }.buttonStyle(.plain).help("Remove from setup")
+                                }.buttonStyle(.plain).help("Remove from setup").accessibilityLabel("Remove " + path)
                             }
                         }
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }
-            Toggle("Auto-publish on quit and at 03:00", isOn: $model.automatic).disabled(!model.ready)
-            Divider()
-            HStack(spacing: 6) {
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
+            }.frame(minHeight: 42)
+        }.background(Graphite.panel).border(Graphite.line)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Graphite.line.frame(height: 1)
+            VStack(spacing: 0) {
+                commands
+                VStack(alignment: .leading, spacing: 7) {
+                    setup
+                    libraryList
+                    Toggle("Auto-publish on quit and at 03:00", isOn: $model.automatic).disabled(!model.ready)
+                }.padding(8)
+            }.disabled(model.busy)
+            Graphite.line.frame(height: 1)
+            HStack(spacing: 7) {
                 if model.busy { ProgressView().controlSize(.small) }
-                else { Image(systemName: model.failed ? "exclamationmark.triangle.fill" : "info.circle").foregroundColor(model.failed ? .orange : .secondary) }
-                Text(model.message).font(.caption).lineLimit(2).textSelection(.enabled).help(model.message)
-            }.frame(height: 30, alignment: .leading)
+                else { Image(systemName: model.failed ? "exclamationmark.triangle.fill" : "info.circle").foregroundColor(Graphite.amber) }
+                Text(model.message).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled).help(model.message)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .background(Graphite.bar)
         }
-        .onChange(of: model.history.isEmpty) { if $0 && !model.busy { history = false } }
-        .disabled(model.busy).controlSize(.small).font(.system(size: 12))
-        .padding(12).frame(minWidth: 475, idealWidth: 520, minHeight: 355, idealHeight: 385)
+        .buttonStyle(UtilityButton()).controlSize(.small).font(.system(size: 12))
+        .foregroundColor(Graphite.text).accentColor(Graphite.amber)
+        .background(Graphite.canvas).preferredColorScheme(.dark)
+        .frame(minWidth: 475, idealWidth: 540, minHeight: 400, idealHeight: 434)
     }
 }
