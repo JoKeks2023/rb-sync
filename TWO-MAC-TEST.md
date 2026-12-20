@@ -30,3 +30,21 @@ Use disposable macOS accounts and synthetic libraries only. Keep the production 
 | Backup inspection and recovery | | |
 
 For interrupted transfers, keep the original paths and state, reconnect the original disk and use **Status**. Follow the [recovery guide](ARCHITECTURE.md#recovery). Do not remove locks or journals to force another run.
+
+## Absolute paths before launch — planned, not yet implemented
+
+- [ ] Use synthetic tracks on both Macs. Include a working reference, a missing track, a renamed volume, a different user home, spaces, accents and two files with the same basename. Keep a second copy with the same filename but a different checksum.
+- [ ] Compare the exact absolute library and media paths on A and B. Matching folder names and file hashes alone cannot establish that the database references resolve.
+- [ ] Validate the actual rekordbox track locations from a supported read-only database interface or a current rekordbox export. Distinguish an unavailable reference source from a successful check. Do not edit the database or silently relocate files.
+- [ ] With DJ apps closed, run the pre-launch check after sync and before opening the app, including the offline launcher. Report counts and actionable examples for missing tracks, unavailable volumes and path mismatches. Keep personal paths out of shared reports.
+- [ ] Reconnect the missing volume or correct the disposable paths, retry and confirm actual playback. Run synthetic regression tests through Xcode MCP.
+
+## Previously exported USB device — hardware test pending
+
+Use a separate, disposable USB stick. Never format or update a production stick during this check. Do not use the RB Sync repository disk as the export device.
+
+1. On A, export a synthetic playlist to the USB stick through rekordbox Sync Manager. Record the rekordbox version, export format, track count, cue positions and file hashes. Eject safely. Complete the library transfer to B.
+2. On B, connect the same exported stick. Check whether Sync Manager recognizes the existing library and playlist selection. Stop if it proposes initialization, replacement, deletion or a complete re-export. Record the prompt without identifying data.
+3. If recognized, perform a no-change sync. Check whether unchanged audio files were rewritten by comparing timestamps, file sizes and hashes. Record database changes separately.
+4. Add one synthetic track and change one cue on B. Sync the same playlist again. Record changed files, transferred bytes and elapsed time. Confirm that the new track and edited cue appear and unchanged media were retained.
+5. Eject and reconnect on A. Verify playback and cue positions. Record whether incremental updates worked for the tested versions. Do not infer this from RB Sync's own checksums.
