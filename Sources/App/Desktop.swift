@@ -18,9 +18,11 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var t3 = UserDefaults.standard.string(forKey: "t3") ?? ""
     @Published var t4 = UserDefaults.standard.string(forKey: "t4") ?? ""
     @Published var folders = UserDefaults.standard.stringArray(forKey: "media") ?? []
-    @Published var busy = false
-    @Published var message = "Choose a shared folder to get started."
-    @Published var failed = false
+    @Published var busy = false { didSet { updateStatusIcon() } }
+    @Published var message = "Choose a shared folder to get started." {
+        didSet { item?.button?.toolTip = message }
+    }
+    @Published var failed = false { didSet { updateStatusIcon() } }
     @Published var history = [String]()
     @Published var automatic = UserDefaults.standard.bool(forKey: "automatic") {
         didSet {
@@ -35,13 +37,42 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     var item: NSStatusItem!
     var ready: Bool { !busy && !repo.isEmpty }
 
+    private static let menuMark: NSImage = {
+        let image = NSImage(size: NSSize(width: 20, height: 16), flipped: true) { _ in
+            NSColor.black.setFill()
+            for turn in [false, true] {
+                func bar(_ x: Int, _ y: Int, _ width: Int) {
+                    NSRect(x: turn ? 20 - x - width : x, y: turn ? 14 - y : y,
+                           width: width, height: 2).fill()
+                }
+                bar(1, 4, 18)
+                bar(15, 2, 2)
+                bar(13, 0, 2)
+                bar(15, 6, 2)
+                bar(13, 8, 2)
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }()
+
+    private func updateStatusIcon() {
+        guard let button = item?.button else { return }
+        let symbol = busy ? "hourglass" : "exclamationmark.triangle.fill"
+        let status = busy ? "Working" : failed ? "Needs attention" : "Idle"
+        button.image = busy || failed ? NSImage(systemSymbolName: symbol, accessibilityDescription: status) : Self.menuMark
+        button.setAccessibilityLabel("RB Sync, " + status)
+        button.toolTip = message
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         window = NSWindow(contentViewController: NSHostingController(rootView: Dashboard(model: self)))
         window.title = "RB Sync"
         window.isReleasedWhenClosed = false
         window.center()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "waveform.circle", accessibilityDescription: "RB Sync")
+        updateStatusIcon()
         let menu = NSMenu()
         for (title, action) in [("Open RB Sync", #selector(show)), ("Sync Now", #selector(syncNow)), ("Pull & Open rekordbox", #selector(openRB)), ("Pull & Open Traktor 3", #selector(openT3)), ("Pull & Open Traktor 4", #selector(openT4)), ("Quit RB Sync", #selector(quit))] {
             menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self

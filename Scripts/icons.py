@@ -52,7 +52,7 @@ def badge(label, color, size):
     header = integer(size)*2 + bytes([8,6,0,0,0])
     return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',header)+chunk(b'IDAT',zlib.compress(rows))+chunk(b'IEND',b'')
 
-colors = {'':(103,121,254), 'RB':(0,168,240), 'T3':(151,99,246), 'T4':(237,102,45)}
+colors = {'RB':(0,168,240), 'T3':(151,99,246), 'T4':(237,102,45)}
 label = sys.argv[1]
 sizes = [(b'icp4',16),(b'icp5',32),(b'icp6',64),(b'ic07',128),(b'ic08',256),(b'ic09',512)]
 Path(sys.argv[2]).write_bytes(block(b'icns', b''.join(block(k,badge(label,colors[label],s)) for k,s in sizes)))
