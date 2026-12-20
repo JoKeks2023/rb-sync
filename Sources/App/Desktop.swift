@@ -43,7 +43,98 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     var started = false
     var window: NSWindow!
     var item: NSStatusItem!
-    var ready: Bool { !busy && !repo.isEmpty }
+    var ready: Bool { !busy && (cloud != nil || !repo.isEmpty) }
+    @Published var cloud = UserDefaults.standard.data(forKey: "cloudAccount").flatMap {
+        try? JSONDecoder().decode(CloudAccount.self, from: $0)
+    }
+    private var baseState: URL { fm.homeDirectoryForCurrentUser.child("Library/Application Support/RBSync") }
+    private var activeState: URL { cloud.map { baseState.child($0.directory) } ?? baseState }
+
+    private func canSwitch() -> Bool {
+        guard !busy, NSApp.modalWindow == nil else { return false }
+        if fm.fileExists(atPath: activeState.child("pending.json").path) {
+            message = "Finish recovery with the current provider first."
+            failed = true
+            return false
+        }
+        return true
+    }
+
+    func disconnectCloud() {
+        guard canSwitch(), let previous = cloud else { return }
+        previous.forget()
+        cloud = nil
+        defaults.removeObject(forKey: "cloudAccount")
+        save()
+        if share == nil { discover() } else { refreshConnection() }
+    }
+
+    func pairingCode() {
+        guard let account = cloud else { return }
+        let alert = NSAlert()
+        alert.messageText = account.drive.rawValue + " · Pair another Mac"
+        alert.informativeText = "Use the same account and OAuth client on both Macs. Keep this repository code private."
+        let field = NSTextField(string: account.root)
+        field.frame = NSRect(x: 0, y: 0, width: 340, height: 24)
+        field.isEditable = false
+        field.isSelectable = true
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Done")
+        alert.runModal()
+    }
+
+    func setupCloud(_ drive: Drive) {
+        let reauth = cloud?.drive == drive && fm.fileExists(atPath: activeState.child("pending.json").path)
+        guard !busy, reauth || canSwitch() else { return }
+        let alert = NSAlert()
+        alert.messageText = drive.rawValue + " · Beta"
+        alert.informativeText = "Enter your desktop OAuth client ID. Leave the pairing code empty to create a new repository, or use the code from your first Mac. Cloud data is not end-to-end encrypted. Use test libraries."
+        let client = NSTextField(), secret = NSSecureTextField(), code = NSTextField()
+        client.placeholderString = "OAuth client ID"
+        secret.placeholderString = "Google desktop client secret (if required)"
+        code.placeholderString = "Pairing code from first Mac"
+        if reauth { code.stringValue = cloud?.root ?? ""; code.isEditable = false }
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        for field in (drive == .google ? [client, secret, code] : [client, code]) {
+            stack.addArrangedSubview(field)
+            field.widthAnchor.constraint(equalToConstant: 340).isActive = true
+        }
+        stack.frame.size = stack.fittingSize
+        alert.accessoryView = stack
+        alert.window.initialFirstResponder = client
+        alert.addButton(withTitle: "Sign In…")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let identifier = client.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pairing = code.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let credential = secret.stringValue
+        secret.stringValue = ""
+        busy = true
+        probeID = UUID()
+        probing = false
+        message = "Complete sign-in in your browser…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try CloudAccount.connect(drive, client: identifier, secret: credential, code: pairing) }
+            DispatchQueue.main.async {
+                self.busy = false
+                switch result {
+                case .success(let account):
+                    self.cloud?.forget()
+                    self.cloud = account
+                    self.defaults.set(try? JSONEncoder().encode(account), forKey: "cloudAccount")
+                    self.save()
+                    self.message = pairing.isEmpty ? "Repository created. Publish your test setup, then pair the other Mac." : "Repository connected. Check Status and Pull."
+                    if pairing.isEmpty { self.pairingCode() }
+                case .failure(let error):
+                    self.failed = true
+                    self.message = (error as? Failure)?.message ?? "Cloud connection failed. Check account and pairing code."
+                }
+            }
+        }
+    }
+
+
 
     @Published var share = UserDefaults.standard.data(forKey: "smbShare").flatMap { try? JSONDecoder().decode(SMBShare.self, from: $0) }
     @Published var connection = "Checking"
@@ -67,12 +158,12 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func discover() {
-        guard !repo.isEmpty, share?.identity == nil else { return }
+        guard cloud == nil, !repo.isEmpty, share?.identity == nil else { return }
         let path = repo
         DispatchQueue.global().async {
             let value = SMBShare.capture(URL(fileURLWithPath: path))
             DispatchQueue.main.async {
-                guard self.repo == path, self.share?.identity == nil, let value = value else { return }
+                guard self.cloud == nil, self.repo == path, self.share?.identity == nil, let value = value else { return }
                 self.remember(value)
                 self.refreshConnection()
             }
@@ -80,12 +171,12 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     @objc func refreshConnection() {
-        guard ready, share != nil, !probing, NSApp.modalWindow == nil else { return }
+        guard cloud == nil, ready, share != nil, !probing, NSApp.modalWindow == nil else { return }
         probe()
     }
 
     @objc func signIn() {
-        guard ready, share != nil, !probing else { return }
+        guard cloud == nil, ready, share != nil, !probing else { return }
         busy = true
         probe(interactive: true) { _ in
             self.busy = false
@@ -188,7 +279,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     private func updateStatusIcon() {
         guard let button = item?.button else { return }
         let symbol = busy ? "hourglass" : connection == "Offline" ? "network.slash" : "exclamationmark.triangle.fill"
-        let offline = share != nil && connection != "Connected"
+        let offline = cloud == nil && share != nil && connection != "Connected"
         let status = busy ? "Working" : failed ? "Needs attention" : offline ? connection : "Idle"
         button.image = busy || failed || offline ? NSImage(systemSymbolName: symbol, accessibilityDescription: status) : Self.menuMark
         button.setAccessibilityLabel("RB Sync, " + status)
@@ -343,7 +434,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         }
         let queued = defaults.bool(forKey: "queuedPublish")
         guard !running, queued || schedule.take(at: Date(), available: true) else { return }
-        if share != nil && (connection != "Connected" || probing) {
+        if cloud == nil && share != nil && (connection != "Connected" || probing) {
             defaults.set(true, forKey: "queuedPublish")
             return
         }
@@ -364,7 +455,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         }
         show()
         guard !busy, NSApp.modalWindow == nil else { NSSound.beep(); return }
-        guard !repo.isEmpty else { message = "Choose a shared repository first."; return }
+        guard cloud != nil || !repo.isEmpty else { message = "Choose a shared repository first."; return }
         if (title == "Traktor Pro 3" && t3.isEmpty) || (title == "Traktor Pro 4" && t4.isEmpty) {
             message = "Choose the matching Traktor root first."
             return
@@ -436,7 +527,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         if command == "restore" { automatic = false }
         busy = true
         failed = false
-        if share != nil {
+        if cloud == nil, share != nil {
             message = "Checking NAS…"
             probe { result in
                 switch result {
@@ -457,8 +548,9 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         busy = true
         message = "Checking setup…"
         history = []
-        let engine = Sync(repo: URL(fileURLWithPath: repo, isDirectory: true), local: URL(fileURLWithPath: library),
-                          state: fm.homeDirectoryForCurrentUser.child("Library/Application Support/RBSync"),
+        let provider: StorageProvider = cloud.map { $0.provider() as StorageProvider } ?? FolderStorage()
+        let engine = Sync(repo: cloud == nil ? URL(fileURLWithPath: repo, isDirectory: true) : activeState, local: URL(fileURLWithPath: library),
+                          state: activeState,
                           media: folders.map { URL(fileURLWithPath: $0) },
                           traktor3: t3.isEmpty ? nil : URL(fileURLWithPath: t3),
                           traktor4: t4.isEmpty ? nil : URL(fileURLWithPath: t4), report: { line in
@@ -472,7 +564,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                 if let identity = offline {
                     try engine.checkOffline(repository: identity)
                 } else {
-                    try engine.execute([command] + (id.map { [$0] } ?? []))
+                    try provider.execute(engine, [command] + (id.map { [$0] } ?? []))
                 }
                 if opening != nil { try engine.check() }
                 DispatchQueue.main.async {
@@ -562,7 +654,7 @@ struct Dashboard: View {
                 .foregroundColor(Graphite.muted)
             Spacer()
             Rectangle().fill(model.failed ? Color.red : Graphite.amber).frame(width: 7, height: 7)
-            Text(model.busy ? "WORKING" : model.failed ? "CHECK STATUS" : model.share != nil && model.connection == "Offline" ? "OFFLINE" : model.repo.isEmpty ? "SETUP" : "IDLE")
+            Text(model.busy ? "WORKING" : model.failed ? "CHECK STATUS" : model.cloud == nil && model.share != nil && model.connection == "Offline" ? "OFFLINE" : model.cloud == nil && model.repo.isEmpty ? "SETUP" : "IDLE")
                 .tracking(0.7).font(.system(size: 10, weight: .semibold))
         }
         .padding(.horizontal, 12).frame(height: 40).background(Graphite.rgb(0x36393c))
@@ -575,7 +667,7 @@ struct Dashboard: View {
                 Button("Pull") { model.run("pull") }
                 Button("Publish") { model.run("push") }
                 Button("Status") { model.run("status") }
-                Button("Verify") { model.run("verify") }.help("Check all local and NAS files with SHA-256 and compare device receipts")
+                Button("Verify") { model.run("verify") }.help("Check local and stored files with SHA-256")
             }.disabled(!model.ready)
             Spacer(minLength: 4)
             Button("Dock Apps…") { model.revealDockApps() }
@@ -628,8 +720,25 @@ struct Dashboard: View {
             }
             .padding(.horizontal, 9).frame(height: 25).background(Graphite.rgb(0x45494d))
             .overlay(alignment: .top) { Graphite.rgb(0x606469).frame(height: 1) }
-            row("Shared repository", model.repo, "externaldrive")
-            if model.share != nil {
+            HStack(spacing: 7) {
+                Image(systemName: model.cloud == nil ? "externaldrive" : "cloud")
+                Menu(model.cloud?.drive.rawValue ?? "Folder / SMB") {
+                    Button("Folder / SMB") { model.disconnectCloud() }
+                    ForEach(Drive.allCases, id: \.self) { drive in
+                        Button(drive.rawValue + "…") { model.setupCloud(drive) }
+                    }
+                }.frame(width: 128)
+                Spacer()
+                if model.cloud != nil {
+                    Text("BETA").foregroundColor(Graphite.amber)
+                    Button("Pairing Code") { model.pairingCode() }
+                    Button("Disconnect") { model.disconnectCloud() }
+                } else {
+                    Text("Storage").foregroundColor(Graphite.muted)
+                }
+            }.padding(.horizontal, 8).frame(height: 29)
+            if model.cloud == nil { row("Shared repository", model.repo, "externaldrive") }
+            if model.cloud == nil, model.share != nil {
                 HStack(spacing: 8) {
                     Image(systemName: "network")
                     Text("SMB · " + model.connection).foregroundColor(Graphite.amber)

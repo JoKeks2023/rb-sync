@@ -7,8 +7,14 @@
 	objects = {
         000000000000000000000080 = { isa = PBXFileReference; path = "Sources/Core/QuickScan.swift"; sourceTree = "<group>"; lastKnownFileType = "sourcecode.swift"; };
         000000000000000000000082 = { isa = PBXFileReference; path = "Sources/Core/SMB.swift"; sourceTree = "<group>"; lastKnownFileType = "sourcecode.swift"; };
+        000000000000000000000084 = { isa = PBXFileReference; path = "Sources/Core/Storage.swift"; sourceTree = "<group>"; lastKnownFileType = "sourcecode.swift"; };
+        000000000000000000000086 = { isa = PBXFileReference; path = "Sources/Core/DriveAPI.swift"; sourceTree = "<group>"; lastKnownFileType = "sourcecode.swift"; };
+        000000000000000000000088 = { isa = PBXFileReference; path = "Sources/Core/CloudLogin.swift"; sourceTree = "<group>"; lastKnownFileType = "sourcecode.swift"; };
         000000000000000000000081 = { isa = PBXBuildFile; fileRef = 000000000000000000000080; };
         000000000000000000000083 = { isa = PBXBuildFile; fileRef = 000000000000000000000082; };
+        000000000000000000000085 = { isa = PBXBuildFile; fileRef = 000000000000000000000084; };
+        000000000000000000000087 = { isa = PBXBuildFile; fileRef = 000000000000000000000086; };
+        000000000000000000000089 = { isa = PBXBuildFile; fileRef = 000000000000000000000088; };
 		000000000000000000000001 = {
 			isa = XCBuildConfiguration;
 			name = Debug;
@@ -89,7 +95,7 @@
 		00000000000000000000000A = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (000000000000000000000008, 000000000000000000000009, 000000000000000000000081, 000000000000000000000083, );
+			files = (000000000000000000000008, 000000000000000000000009, 000000000000000000000081, 000000000000000000000083, 000000000000000000000085, 000000000000000000000087, 000000000000000000000089, );
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		00000000000000000000000B = {
@@ -780,7 +786,7 @@
 		00000000000000000000006B = {
 			isa = PBXGroup;
 			name = "Sources/Core";
-			children = (000000000000000000000006, 000000000000000000000007, 000000000000000000000080, 000000000000000000000082, );
+			children = (000000000000000000000006, 000000000000000000000007, 000000000000000000000080, 000000000000000000000082, 000000000000000000000084, 000000000000000000000086, 000000000000000000000088, );
 			sourceTree = "<group>";
 		};
 		00000000000000000000006C = {

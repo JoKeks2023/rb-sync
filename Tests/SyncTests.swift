@@ -638,3 +638,221 @@ extension SyncTests {
         XCTAssertEqual(requests, 2)
     }
 }
+
+private final class FakeDrive: ObjectStore {
+    var values = [String: Data]()
+    var beforeCreate: ((String) throws -> Void)?
+    func allocate() -> String { UUID().uuidString }
+    func read(_ key: String) -> Data? { values[key] }
+    func create(_ key: String, data: Data) throws {
+        try beforeCreate?(key)
+        guard values[key] == nil else { throw Failure("Already claimed", 4) }
+        values[key] = data
+    }
+}
+
+extension SyncTests {
+    private func cloudPair(_ body: (FakeDrive, CloudStorage, Sync, Sync) throws -> Void) throws {
+        let temp = fm.temporaryDirectory.child(UUID().uuidString)
+        try temp.make()
+        defer { try? fm.removeItem(at: temp) }
+        func device(_ name: String) throws -> Sync {
+            let folder = temp.child(name)
+            try folder.make()
+            return Sync(repo: folder.child("unused"), local: folder.child("library"), state: folder.child("state"),
+                        media: [folder.child("Tracks")], report: { _ in }, check: {})
+        }
+        let a = try device("a"), b = try device("b")
+        try a.local.make()
+        try a.media[0].make()
+        try writeVersion(a, 1)
+        let store = FakeDrive()
+        let root = try CloudStorage.initialize(store)
+        XCTAssertTrue(try CloudStorage.validRoot(store, root))
+        let provider = CloudStorage(store: store, root: root)
+        try provider.execute(a, ["push"])
+        try provider.execute(b, ["pull"])
+        try assertVersion(b, 1)
+        try body(store, provider, a, b)
+    }
+
+    func testCloudHistoryDeltaAndRestore() throws {
+        try cloudPair { store, provider, a, b in
+            let first: State = try a.state.child("state.json").read()
+            let count = store.values.count
+            try provider.execute(b, ["launch"])
+            XCTAssertEqual(store.values.count, count)
+            try Data([2]).write(to: a.local.child("master.db"))
+            try provider.execute(a, ["push"])
+            XCTAssertEqual(store.values.count - count, 3)
+            try provider.execute(b, ["pull"])
+            try provider.execute(b, ["verify"])
+            XCTAssertEqual(try Data(contentsOf: b.local.child("master.db")), Data([2]))
+            try provider.execute(b, ["restore", try XCTUnwrap(first.base).uuidString])
+            try assertVersion(b, 1)
+        }
+    }
+
+    func testCloudRejectsCorruptPayload() throws {
+        try cloudPair { store, provider, a, b in
+            try writeVersion(a, 2)
+            try provider.execute(a, ["push"])
+            let object = try XCTUnwrap(store.values.first { $0.value == Data([2]) }?.key)
+            store.values[object] = Data([9])
+            XCTAssertThrowsError(try provider.execute(b, ["pull"]))
+            XCTAssertThrowsError(try provider.execute(a, ["verify"]))
+            try assertVersion(b, 1)
+        }
+    }
+
+    func testCloudInterruptedAndConflictingPush() throws {
+        try cloudPair { store, provider, a, b in
+            try writeVersion(a, 2)
+            store.beforeCreate = { _ in throw Failure("Disconnected") }
+            XCTAssertThrowsError(try provider.execute(a, ["push"]))
+            store.beforeCreate = nil
+            try provider.execute(b, ["verify"])
+            try writeVersion(b, 3)
+            try provider.execute(b, ["push"])
+            XCTAssertThrowsError(try provider.execute(a, ["push"]))
+            try assertVersion(a, 2)
+            try assertVersion(b, 3)
+        }
+    }
+
+    func testDriveRequests() throws {
+        let data = Data([1, 2, 3])
+        let google = DriveAPI(.google) { "synthetic" }
+        google.send = { request in
+            XCTAssertEqual(request.url?.host, "www.googleapis.com")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic")
+            if request.url?.path.hasSuffix("generateIds") == true { return Response(200, Data(#"{"ids":["test"]}"#.utf8)) }
+            XCTAssertEqual(request.httpMethod, "POST")
+            return Response(409)
+        }
+        XCTAssertEqual(try google.allocate(), "test")
+        XCTAssertThrowsError(try google.create("test", data: data))
+        let ms = DriveAPI(.microsoft) { "synthetic" }
+        ms.send = { request in
+            if request.url?.host == "graph.microsoft.com" {
+                if request.httpMethod == "GET" { return Response(302, location: URL(string: "https://example.invalid/content")) }
+                XCTAssertTrue(String(decoding: request.httpBody ?? Data(), as: UTF8.self).contains("fail"))
+                return Response(200, Data(#"{"uploadUrl":"https://example.invalid/upload"}"#.utf8))
+            }
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            if request.httpMethod == "GET" { return Response(200, data) }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Range"), "bytes 0-2/3")
+            return Response(201, Data(#"{"name":"test.bin"}"#.utf8))
+        }
+        try ms.create("test", data: data)
+        XCTAssertEqual(try ms.read("test"), data)
+        XCTAssertThrowsError(try ms.read("../invalid"))
+    }
+}
+
+extension SyncTests {
+    func testConcurrentCloudSlotClaim() throws {
+        try cloudPair { store, provider, a, b in
+            try writeVersion(a, 2)
+            try writeVersion(b, 3)
+            let key = try XCTUnwrap(store.values.first { _, bytes in
+                guard let json = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { return false }
+                return json["repository"] != nil && json["version"] == nil
+            }?.key)
+            let contender = CloudStorage(store: store, root: key)
+            var competing = a
+            competing.checkpoint = { point in
+                if point == "beforeHead" { try contender.execute(b, ["push"]) }
+            }
+            XCTAssertThrowsError(try provider.execute(competing, ["push"]))
+            try provider.execute(b, ["verify"])
+            try assertVersion(a, 2)
+            try assertVersion(b, 3)
+            XCTAssertThrowsError(try provider.execute(a, ["status"]))
+            XCTAssertThrowsError(try provider.execute(a, ["push"]))
+        }
+    }
+}
+
+extension SyncTests {
+    func testCloudResumesVerifiedBlocksAndDetectsTruncation() throws {
+        try cloudPair { store, provider, a, b in
+            let bytes = Data(repeating: 7, count: 5 * 1024 * 1024 + 17)
+            try bytes.write(to: a.media[0].child("song.wav"))
+            let before = store.values.count
+            store.beforeCreate = { [weak store] _ in
+                if store?.values.count == before + 1 { throw Failure("Connection lost") }
+            }
+            XCTAssertThrowsError(try provider.execute(a, ["push"]))
+            store.beforeCreate = nil
+            try provider.execute(a, ["push"])
+            XCTAssertEqual(store.values.count - before, 4)
+            try provider.execute(b, ["pull"])
+            XCTAssertEqual(try Data(contentsOf: b.media[0].child("song.wav")), bytes)
+            let slot: String = try a.state.child("last-slot.json").read()
+            store.values.removeValue(forKey: slot)
+            XCTAssertThrowsError(try provider.execute(a, ["launch"]))
+            XCTAssertThrowsError(try provider.execute(b, ["status"]))
+        }
+    }
+}
+
+extension SyncTests {
+    func testProviderRoundTripsWithSyntheticHTTP() throws {
+        for drive in Drive.allCases {
+            var storage = [String: Data]()
+            let api = DriveAPI(drive) { "test" }
+            api.send = { request in
+                let url = try XCTUnwrap(request.url)
+                if url.lastPathComponent == "generateIds" {
+                    let keys = (0..<32).map { _ in UUID().uuidString }
+                    return Response(200, try JSONEncoder().encode(["ids": keys]))
+                }
+                if request.httpMethod == "GET" {
+                    let key = drive == .google ? url.lastPathComponent :
+                        String(url.deletingLastPathComponent().lastPathComponent.dropLast(5))
+                    return storage[key].map { Response(200, $0) } ?? Response(404)
+                }
+                let body = try XCTUnwrap(request.httpBody)
+                if drive == .google {
+                    let type = try XCTUnwrap(request.value(forHTTPHeaderField: "Content-Type"))
+                    let boundary = try XCTUnwrap(type.split(separator: "=").last)
+                    let separator = Data("\r\n\r\n".utf8)
+                    let start = try XCTUnwrap(body.range(of: separator)).upperBound
+                    let end = try XCTUnwrap(body.range(of: Data("\r\n--".utf8))).lowerBound
+                    let meta = try XCTUnwrap(JSONSerialization.jsonObject(with: body[start..<end]) as? [String: Any])
+                    let key = try XCTUnwrap(meta["id"] as? String)
+                    XCTAssertEqual(meta["parents"] as? [String], ["appDataFolder"])
+                    guard storage[key] == nil else { return Response(409) }
+                    let dataStart = try XCTUnwrap(body.range(of: separator, in: end..<body.count)).upperBound
+                    let dataEnd = body.count - Data("\r\n--\(boundary)--\r\n".utf8).count
+                    storage[key] = body.subdata(in: dataStart..<dataEnd)
+                    return Response(200, try JSONEncoder().encode(["id": key]))
+                }
+                if request.httpMethod == "POST" {
+                    let file = String(url.deletingLastPathComponent().lastPathComponent.dropLast())
+                    return Response(200, try JSONEncoder().encode(["uploadUrl": "https://example.invalid/" + file]))
+                }
+                let key = url.deletingPathExtension().lastPathComponent
+                guard storage[key] == nil else { return Response(409) }
+                storage[key] = body
+                return Response(201, try JSONEncoder().encode(["name": url.lastPathComponent]))
+            }
+            let root = try CloudStorage.initialize(api)
+            let provider = CloudStorage(store: api, root: root)
+            let temp = fm.temporaryDirectory.child(UUID().uuidString)
+            try temp.make()
+            defer { try? fm.removeItem(at: temp) }
+            let a = Sync(repo: temp, local: temp.child("source"), state: temp.child("first"), check: {})
+            let b = Sync(repo: temp, local: temp.child("destination"), state: temp.child("second"), check: {})
+            try a.local.make()
+            let data = Data([0, 1, 2, 255])
+            try data.write(to: a.local.child("master.db"))
+            try provider.execute(a, ["push"])
+            try provider.execute(b, ["pull"])
+            try provider.execute(b, ["verify"])
+            XCTAssertEqual(try Data(contentsOf: b.local.child("master.db")), data)
+            XCTAssertThrowsError(try api.create(root, data: data))
+        }
+    }
+}

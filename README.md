@@ -6,7 +6,7 @@
 
 **Prepare a set on one Mac. Pick it up on the other.**
 
-Sync rekordbox, Traktor Pro 3 / 4 and shared music folders through your NAS.
+Sync rekordbox, Traktor Pro 3 / 4 and shared music folders through your NAS, Google Drive or OneDrive.
 
 `macOS 12+` &nbsp; `SwiftUI + CLI` &nbsp; `Pre-release` &nbsp; `MIT`
 
@@ -43,6 +43,24 @@ Publish once to seed the NAS. Each subsequent snapshot lists the complete setup 
 3. Open **Status**. Look for the same HEAD and **local + NAS verified** for both device IDs. Check the timestamps. A routine sync reports **local matched HEAD** when it has checked just the local tree against the manifest.
 
 These are last-known checks. An offline Mac can change after its last report. A failed verification leaves your libraries in place. Preserve both copies and investigate differences before restoring.
+
+## Google Drive and OneDrive · Beta
+
+**Use disposable libraries and test accounts.** The HTTP adapters have automated tests with simulated responses. Live authorization, account policies and concurrent writes against the real services still need validation. Cloud files and manifests have no end-to-end encryption. Keep an independent backup.
+
+Choose **Folder / SMB → Google Drive** or **OneDrive** in the Mac app. The provider menu selects a single active destination. Switching targets disables automatic publication. A new cloud repository starts its own history. It does not import historical NAS versions.
+
+| Provider | Register once for both Macs | Access |
+| --- | --- | --- |
+| Google Drive | Enable Drive API in a Google Cloud project, configure the OAuth consent screen and test users, then create a [Desktop app OAuth client](https://developers.google.com/identity/protocols/oauth2/native-app). Enter its client ID and desktop secret if required. | [Private application data](https://developers.google.com/workspace/drive/api/guides/appdata) via drive.appdata |
+| OneDrive | Create a public desktop client in Microsoft Entra with the account types you need, a Mobile and desktop applications redirect of `http://localhost` and delegated Files.ReadWrite.AppFolder permission. Use the application client ID. | [OneDrive app folder](https://learn.microsoft.com/en-us/graph/onedrive-sharepoint-appfolder) and offline_access |
+
+1. On the first Mac, leave the pairing code empty and sign in through your browser. Keep the **Pairing Code** private and save it before disconnecting. Select only your synthetic libraries, close the DJ apps and choose **Publish**.
+2. On the second Mac, enter the same OAuth client ID and pairing code. Sign into the same account. Choose matching test folders with empty destinations, check **Status**, then **Pull**.
+3. Run **Verify** on each Mac and compare the version IDs. Cloud verification receipts apply to the current operation only. Change one test track and repeat in reverse. Use **History** to test a restore.
+4. **Disconnect** removes the local login and returns to the previous folder target. The cloud history and local cache remain. Reconnect with the saved code. Revoke account access separately in provider settings if required.
+
+The browser login uses PKCE and a temporary loopback listener. Refresh tokens and the optional desktop secret go into macOS Keychain. No OAuth registration is bundled. Never commit credentials or pairing codes. Cloud operations require connectivity. The SMB offline launcher is specific to SMB.
 
 ## First sync
 
@@ -113,7 +131,7 @@ Each version includes a SHA-256 manifest. Plan space for the first full copy, ch
 
 Update both Macs first. On the current Mac, select the new Traktor root and click **Publish**. On the other Mac, choose an empty destination for the new profile and click **Pull**. Match DJ software versions and check local controller and audio settings.
 
-The media folder set is fixed at first publication. Changing it needs a new repository and local state. The desktop app uses one state directory per user. Removing a published Traktor profile or restoring across different profile sets is blocked.
+The media folder set is fixed at first publication. Changing it needs a new repository and local state. The desktop app keeps separate state for each paired cloud repository and the folder target. Removing a published Traktor profile or restoring across different profile sets is blocked.
 
 </details>
 

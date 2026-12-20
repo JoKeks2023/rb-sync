@@ -51,7 +51,7 @@ private struct Confirmation: Codable {
 }
 
 // Use normalized paths and explicit field boundaries, independent of JSON key order.
-private func fingerprint(_ files: Tree) -> String {
+func fingerprint(_ files: Tree) -> String {
     var hash = SHA256()
     for path in files.keys.sorted() {
         let entry = files[path]!
@@ -71,7 +71,7 @@ private func checkedPath(_ name: String, below base: URL) throws -> URL {
     return url
 }
 
-private func payloadPath(_ path: String, in directory: URL) throws -> URL {
+func payloadPath(_ path: String, in directory: URL) throws -> URL {
     let name = path.hasPrefix("/") ? "library" + path : path
     guard ["library/", "media/", "traktor3/", "traktor4/"].contains(where: name.hasPrefix) else {
         throw Failure("Invalid file namespace")
@@ -221,6 +221,7 @@ private func flushFile(_ url: URL) throws {
 }
 
 public struct Sync {
+    var cloud: SnapshotTransport?
     var capacity: (URL) throws -> UInt64 = { folder in
         let stats = try fm.attributesOfFileSystem(forPath: folder.path)
         guard let free = stats[.systemFreeSize] as? NSNumber else { throw Failure("Cannot check available storage") }
@@ -232,7 +233,8 @@ public struct Sync {
     var replayChanges: ([URL], UInt64) -> Set<String>? = EventReplay.changes
     var checkpoint: (String) throws -> Void = { _ in }
 
-    let repo, local, state: URL
+    var repo: URL
+    let local, state: URL
     var media: [URL] = []
     var traktor3: URL? = nil
     var traktor4: URL? = nil
@@ -408,6 +410,7 @@ public struct Sync {
             return snapshot
         }
         func source(_ snapshot: Snapshot, path: String) throws -> URL {
+            if let cloud = cloud { return try cloud.fetch(snapshot, path: path) }
             let address = snapshot.origins?[path] ?? Origin(snapshot: snapshot.id, path: path)
             return try payloadPath(address.path, in: folder(address.snapshot))
         }
@@ -422,7 +425,7 @@ public struct Sync {
         }
         func verifyAll(_ snapshot: Snapshot) throws {
             try checkOrigins(snapshot)
-            if snapshot.origins == nil {
+            if cloud == nil && snapshot.origins == nil {
                 guard try verifiedRemote(roots.map { stored(folder(snapshot.id), $0) }, snapshot.files)
                 else { throw Failure("Corrupt snapshot") }
                 return
@@ -430,7 +433,7 @@ public struct Sync {
             for (path, entry) in snapshot.files where entry.hash != nil {
                 let url = try source(snapshot, path: path)
                 guard let actual = try scan(url)[""], actual.hash == entry.hash, actual.size == entry.size else {
-                    throw Failure("NAS checksum mismatch. Keep local copies and inspect the repository.")
+                    throw Failure("Storage checksum mismatch. Keep local copies and inspect the repository.")
                 }
             }
         }
@@ -570,11 +573,11 @@ public struct Sync {
                     if !same { status = "older or different snapshot" }
                     else if stamp.audit == false { status = "NAS check failed" }
                     else if !stamp.matches { status = "local differences" }
-                    else { status = stamp.audit == true ? "local + NAS verified" : "local matched HEAD" }
+                    else { status = stamp.audit == true ? (cloud == nil ? "local + NAS verified" : "local + cloud verified") : "local matched HEAD" }
                     lines.append("\(label) · \(status) · \(stamp.checked.formatted())")
                 }
             }
-            if otherDevices == 0 { lines.append("Second Mac unconfirmed") }
+            if otherDevices == 0 { lines.append(cloud == nil ? "Second Mac unconfirmed" : "Cloud receipts are local to this session") }
             guard try head.read() as UUID? == snapshot.id else { throw Failure("HEAD changed. Refresh Status.") }
             return lines.joined(separator: "\n")
         }
@@ -620,7 +623,7 @@ public struct Sync {
                 try confirm(snapshot, matches: false)
                 throw Failure("Local files differ from HEAD. Check local edits or pull before verifying.", 7)
             }
-            report("Checking every NAS file against SHA-256…")
+            report("Checking all stored files against SHA-256…")
             do {
                 try verifyAll(snapshot)
             } catch {
@@ -632,7 +635,7 @@ public struct Sync {
                   try combined(roots) == original else { throw Failure("Setup changed during verification. Retry.", 7) }
             lastScan?.persist(file: cacheFile, repository: repository, snapshot: snapshot.id, roots: roots)
             try confirm(snapshot, matches: true, audit: true)
-            report("Local and NAS checks passed · " + (try summary(snapshot)))
+            report("Local and storage checks passed · " + (try summary(snapshot)))
             return
         }
         // An empty destination for a newly added profile has no edits.
@@ -742,6 +745,7 @@ public struct Sync {
             let pending = PendingTransfer(kind: .publish, token: UUID(), repository: repository,
                                           snapshot: id, paths: pathsInOrder, before: nil, after: files)
             try check()
+            try cloud?.prepare(snapshot, directory: dir)
             try writeJournal(pending)
             do {
                 try mutex.make()
@@ -763,6 +767,7 @@ public struct Sync {
                       try head.read() as UUID? == current, try manifest(id) == snapshot else {
                     throw Failure("Publication interrupted. Check the original share and run Status.", 6)
                 }
+                try cloud?.publish(snapshot)
                 try head.save(id)
                 try checkpoint("afterHead")
                 guard try head.read() as UUID? == id, try config.read() as UUID == repository else {
@@ -820,7 +825,7 @@ public struct Sync {
             }
         }
         let installs = roots.indices.filter { !unchanged.contains($0) }
-        if snapshot.origins == nil && (restore || original == nil || original?.values.contains(where: { $0.hash != nil }) == false) {
+        if cloud == nil && snapshot.origins == nil && (restore || original == nil || original?.values.contains(where: { $0.hash != nil }) == false) {
             let sources = roots.map { stored(folder(id), $0) }
             for i in installs {
                 try check()
@@ -869,6 +874,7 @@ public struct Sync {
         guard try combined(roots) == original, try head.read() as UUID? == current,
               try config.read() as UUID == repository else { throw conflict }
         try check()
+        try cloud?.checkTip()
         try writeJournal(pending)
         journalStarted = true
         for i in installs {
