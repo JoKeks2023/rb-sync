@@ -6,7 +6,8 @@
     "dev": "astro dev",
     "build": "astro build",
     "check": "astro check",
-    "preview": "astro preview"
+    "preview": "astro preview",
+    "build:pages": "GITHUB_PAGES=true astro build --outDir ./dist/pages"
   },
   "dependencies": {
     "@astrojs/react": "^7.1.9",

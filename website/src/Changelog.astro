@@ -1,9 +1,10 @@
 ---
+import { local } from './links'
 import Feed from './Feed'
 const {compact} = Astro.props
 ---
       <section id="changelog">
         <h2>Changelog</h2>
         <Feed client:load view="changelog" compact={compact} />
-        {compact && <a class="more" href="/changelog/">Vollständiger Changelog →</a>}
+        {compact && <a class="more" href={local('/changelog/')}>Vollständiger Changelog →</a>}
       </section>

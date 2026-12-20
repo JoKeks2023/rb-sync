@@ -1,6 +1,7 @@
 ---
 import '../style.css'
 import Changelog from '../Changelog.astro'
+import { local } from '../links'
 import Feed from '../Feed'
 import { repo } from '../github'
 
@@ -24,16 +25,16 @@ const docs = repo + '/blob/main/'
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{home ? 'RB Sync – Downloads und Dokumentation für macOS' : 'RB Sync – ' + pages.find(([url]) => url === page)?.[1]}</title>
     <meta name="description" content="rekordbox, Traktor und Musikordner über ein NAS zwischen Macs synchronisieren. Quellcode, Einrichtung, Wiederherstellung und Versionsverlauf." />
-    <link rel="icon" href="/rb.svg" />
+    <link rel="icon" href={local('/rb.svg')} />
   </head>
   <body id="home">
     <header class="flex items-center">
-      <img src="/rb.svg" alt="" width="50" height="50" />
-      <h1><a href="/">RB SYNC</a></h1>
+      <img src={local('/rb.svg')} alt="" width="50" height="50" />
+      <h1><a href={local('/')}>RB SYNC</a></h1>
       <div class="ml-auto"><Feed client:load view="header" /></div>
     </header>
     <nav aria-label="Hauptnavigation">
-      {pages.map(([url, label]) => <a href={url} aria-current={page === url ? 'page' : undefined}>{label}</a>)}
+      {pages.map(([url, label]) => <a href={local(url)} aria-current={page === url ? 'page' : undefined}>{label}</a>)}
       <a href={repo}>GitHub ↗</a>
     </nav>
     <noscript><p class="note">Ohne JavaScript findest du <a href={repo + '/releases'}>Downloads und Versionshinweise auf GitHub</a>.</p></noscript>
@@ -47,11 +48,11 @@ const docs = repo + '/blob/main/'
           <h3>DJ-Bibliotheken zwischen Macs synchronisieren</h3>
           <p>RB Sync speichert deine rekordbox-Bibliothek, optionale Traktor-Ordner und Musik gemeinsam auf dem NAS. Der zweite Mac lädt diese Version als lokale Kopie. Der erste Mac kann dabei ausgeschaltet bleiben.</p>
           <div class="flex flex-wrap gap-2">
-            <a class="button primary" href="/downloads/">
+            <a class="button primary" href={local('/downloads/')}>
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 1v9M4 6l4 4 4-4M2 10v4h12v-4"/></svg>
               Downloads
             </a>
-            <a class="button" href="/dokumentation/">Einrichtung</a>
+            <a class="button" href={local('/dokumentation/')}>Einrichtung</a>
           </div>
         </div>
       </section>
@@ -60,7 +61,7 @@ const docs = repo + '/blob/main/'
       <section id="download">
         <h2>Downloads</h2>
         <Feed client:load view="downloads" compact={home} />
-        {home && <a class="more" href="/downloads/">Alle Versionen und Installation →</a>}
+        {home && <a class="more" href={local('/downloads/')}>Alle Versionen und Installation →</a>}
         <h2>Entwicklungsstand</h2>
         <div class="content">
           <a href={repo + '/archive/refs/heads/main.zip'}>Quellcode von main (ZIP) ↓</a>
@@ -126,7 +127,7 @@ const docs = repo + '/blob/main/'
       {home && <Changelog compact />}
       {!home && <section>
         <h2>Weitere Seiten</h2>
-        {pages.filter(([url]) => url !== page).map(([url, label]) => <a class="row" href={url}>{label}</a>)}
+        {pages.filter(([url]) => url !== page).map(([url, label]) => <a class="row" href={local(url)}>{label}</a>)}
       </section>}
       <section id="github">
         <h2>GitHub</h2>
