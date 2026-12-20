@@ -1092,3 +1092,81 @@ extension SyncTests {
         XCTAssertEqual(output.last?.fraction, 1)
     }
 }
+
+extension SyncTests {
+    private func memoryBytes() throws -> UInt64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { throw Failure("Cannot read test memory usage") }
+        return info.phys_footprint
+    }
+
+    func testBoundedHashMemory() throws {
+        let root = fm.temporaryDirectory.child(UUID().uuidString)
+        try root.make()
+        defer { try? fm.removeItem(at: root) }
+        let engine = Sync(repo: root, local: root, state: root, check: {})
+        for i in 0..<16 {
+            let path = root.child("Synthetic-\(i)")
+            try Data([UInt8(i)]).write(to: path)
+            let file = try FileHandle(forWritingTo: path)
+            try file.truncate(atOffset: 8 * 1024 * 1024)
+            try file.close()
+        }
+        let start = try memoryBytes()
+        let tree = try engine.scan(root)
+        let end = try memoryBytes()
+        print("HASH_FOOTPRINT", start, end)
+        XCTAssertEqual(tree.count, 17)
+        XCTAssertLessThan(end, start + 64 * 1024 * 1024)
+    }
+}
+
+extension SyncTests {
+    func testLargeHashAndCopyFootprint() throws {
+        let temp = fm.temporaryDirectory.child(UUID().uuidString)
+        try temp.make()
+        defer { try? fm.removeItem(at: temp) }
+        let source = temp.child("source"), repository = temp.child("disk")
+        try source.make()
+        try repository.make()
+        var a = Sync(repo: repository, local: source, state: temp.child("A"), report: { _ in }, check: {})
+        try a.execute(["init"])
+        a.directSSD = true
+        var peak: UInt64 = 0
+        let sample: (TransferProgress) -> Void = { _ in peak = max(peak, (try? self.memoryBytes()) ?? 0) }
+        a.progress = sample
+        func synthetic(_ target: URL, _ length: UInt64) throws {
+            try Data([1]).write(to: target)
+            let file = try FileHandle(forWritingTo: target)
+            try file.truncate(atOffset: length)
+            try file.close()
+        }
+        for i in 0..<32 { try synthetic(source.child("item-\(i)"), 16 * 1024 * 1024) }
+        let start = try memoryBytes()
+        try a.execute(["push"])
+        var b = Sync(repo: repository, local: temp.child("target"), state: temp.child("B"), report: { _ in }, check: {})
+        b.directSSD = true
+        b.progress = sample
+        try b.execute(["pull"])
+        try b.execute(["verify"])
+        print("COPY_MEMORY", start, peak, try memoryBytes())
+        XCTAssertLessThan(peak, start + 128 * 1024 * 1024)
+        let large = temp.child("large")
+        try large.make()
+        for i in 0..<352 { try synthetic(large.child("track-\(i)"), 128 * 1024 * 1024) }
+        let meter = TransferMeter(sink: sample)
+        peak = 0
+        let before = try memoryBytes()
+        try meter.inventory([large])
+        let files = try a.scan(large, pass: QuickScan(), meter: meter)
+        print("LARGE_MEMORY", before, peak, try memoryBytes(), files.count)
+        XCTAssertLessThan(peak, before + 64 * 1024 * 1024)
+        XCTAssertEqual(files.count, 353)
+    }
+}

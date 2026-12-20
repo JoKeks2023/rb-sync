@@ -133,11 +133,13 @@ public final class CloudStorage: StorageProvider, SnapshotTransport {
         var digest = SHA256()
         var size: UInt64 = 0
         for block in blocks {
-            let bytes = try download(block)
-            size += UInt64(bytes.count)
-            guard size <= entry.size else { throw Failure("Cloud object exceeds manifest size.") }
-            digest.update(data: bytes)
-            try file.write(contentsOf: bytes)
+            try autoreleasepool {
+                let bytes = try download(block)
+                size += UInt64(bytes.count)
+                guard size <= entry.size else { throw Failure("Cloud object exceeds manifest size.") }
+                digest.update(data: bytes)
+                try file.write(contentsOf: bytes)
+            }
         }
         guard size == entry.size, Data(digest.finalize()).base64EncodedString() == hash else {
             throw Failure("Cloud file checksum mismatch.")
@@ -158,10 +160,15 @@ public final class CloudStorage: StorageProvider, SnapshotTransport {
             defer { try? file.close() }
             var blocks = [Block]()
             var digest = SHA256()
-            while let bytes = try file.read(upToCount: blockSize), !bytes.isEmpty {
-                digest.update(data: bytes)
-                blocks.append(try upload(bytes, resumable: true))
-                meter?.add(UInt64(bytes.count))
+            while true {
+                let more = try autoreleasepool { () throws -> Bool in
+                    guard let bytes = try file.read(upToCount: blockSize), !bytes.isEmpty else { return false }
+                    digest.update(data: bytes)
+                    blocks.append(try upload(bytes, resumable: true))
+                    meter?.add(UInt64(bytes.count))
+                    return true
+                }
+                if !more { break }
             }
             guard Data(digest.finalize()).base64EncodedString() == hash else { throw Failure("Staged content changed.") }
             additions[hash] = blocks

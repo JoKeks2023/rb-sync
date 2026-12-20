@@ -259,6 +259,10 @@ public struct Sync {
 
     func scan(_ root: URL, pass: QuickScan? = nil, prefix: String = "", baseline: Tree? = nil, meter: TransferMeter? = nil) throws -> Tree {
         var tree = Tree()
+        // Reuse a single buffer for every file in this scan. Darwin.read
+        // does not accumulate autoreleased Foundation Data in a long job.
+        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: 1024 * 1024, alignment: 64)
+        defer { buffer.deallocate() }
         func visit(_ url: URL, _ key: String) throws {
             var info = stat()
             guard lstat(url.path, &info) == 0 else { throw Failure("Cannot read an entry. Check file access and mounts.") }
@@ -268,7 +272,7 @@ public struct Sync {
             case S_IFDIR:
                 tree[key] = Entry(mode: mode, size: 0, hash: nil)
                 for name in try fm.contentsOfDirectory(atPath: url.path) {
-                    try visit(url.child(name), key + "/" + name)
+                    try autoreleasepool { try visit(url.child(name), key + "/" + name) }
                 }
             case S_IFREG:
                 let stamp = FileStamp(info)
@@ -277,14 +281,27 @@ public struct Sync {
                     tree[key] = hit
                     return
                 }
-                let handle = try FileHandle(forReadingFrom: url)
-                defer { try? handle.close() }
+                let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+                guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+                defer { close(fd) }
+                var opened = stat()
+                guard fstat(fd, &opened) == 0, opened.st_mode & S_IFMT == S_IFREG,
+                      opened.st_dev == info.st_dev, opened.st_ino == info.st_ino else {
+                    throw Failure("A file changed before hashing. Retry with DJ apps closed.")
+                }
                 var hash = SHA256()
                 var size: UInt64 = 0
-                while let data = try handle.read(upToCount: 1048576), !data.isEmpty {
-                    hash.update(data: data)
-                    size += UInt64(data.count)
-                    meter?.add(UInt64(data.count))
+                while true {
+                    let n = Darwin.read(fd, buffer.baseAddress, buffer.count)
+                    if n == 0 { break }
+                    if n < 0 {
+                        let code = errno
+                        if code == EINTR { continue }
+                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+                    }
+                    hash.update(bufferPointer: UnsafeRawBufferPointer(start: buffer.baseAddress, count: n))
+                    size += UInt64(n)
+                    meter?.add(UInt64(n))
                 }
                 if pass != nil {
                     var after = stat()
