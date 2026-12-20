@@ -383,3 +383,36 @@ extension SyncTests {
         }
     }
 }
+
+extension SyncTests {
+    func testShareSynthesizedPermissions() throws {
+        try fixture { a, b in
+            var sender = a
+            sender.translatesPermissions = { _ in true }
+            let db = a.local.child("master.db")
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: db.path)
+            let snapshots = a.repo.child("snapshots")
+            sender.checkpoint = { step in
+                guard step == "uploaded" else { return }
+                for name in try fm.contentsOfDirectory(atPath: snapshots.path) {
+                    let dir = snapshots.child(name)
+                    let remote = dir.child("library/master.db")
+                    if try !dir.child("COMPLETE").exists(), try remote.exists() {
+                        try fm.setAttributes([.posixPermissions: 0o777], ofItemAtPath: remote.path)
+                    }
+                }
+            }
+            try sender.execute(["push"])
+            var receiver = b
+            receiver.translatesPermissions = { _ in true }
+            try receiver.execute(["pull"])
+            XCTAssertEqual(try b.scan(b.local), try a.scan(a.local))
+            try assertVersion(b, 2)
+            let id: UUID = try a.repo.child("HEAD.json").read()
+            let remote = snapshots.child(id.uuidString).child("library/master.db")
+            try Data([9]).write(to: remote)
+            XCTAssertThrowsError(try receiver.execute(["restore", id.uuidString]))
+            try assertVersion(b, 2)
+        }
+    }
+}

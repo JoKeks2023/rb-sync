@@ -159,6 +159,9 @@ public struct Sync {
         guard let free = stats[.systemFreeSize] as? NSNumber else { throw Failure("Cannot check available storage") }
         return free.uint64Value
     }
+    var translatesPermissions: (URL) throws -> Bool = { folder in
+        try folder.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal == false
+    }
     var checkpoint: (String) throws -> Void = { _ in }
 
     let repo, local, state: URL
@@ -256,6 +259,33 @@ public struct Sync {
             throw Failure("Choose separate, non-overlapping directories")
         }
         guard try repo.exists() else { throw Failure("Repository unavailable. Local library may be stale.") }
+        let network = try translatesPermissions(repo)
+        // A share may synthesize every file mode. Only the transport tree can
+        // differ in permissions. Staging and active trees still match exactly.
+        func verifiedRemote(_ paths: [URL], _ expected: Tree) throws -> Bool {
+            guard let actual = try combined(paths), actual.count == expected.count else { return false }
+            if !network { return actual == expected }
+            return actual.allSatisfy { name, entry in
+                guard let original = expected[name] else { return false }
+                return entry.hash == original.hash && entry.size == original.size
+                    && (0...0o777).contains(original.mode)
+            }
+        }
+        func restoreModes(_ path: URL, _ prefix: String, _ expected: Tree) throws {
+            // Walk the actual local copy, never construct paths from the manifest.
+            let attributes = try fm.attributesOfItem(atPath: path.path)
+            let type = attributes[.type] as? FileAttributeType
+            guard let entry = expected[prefix], (0...0o777).contains(entry.mode),
+                  type == (entry.hash == nil ? .typeDirectory : .typeRegular) else {
+                throw Failure("Invalid staged entry or unsupported permissions")
+            }
+            if type == .typeDirectory {
+                for name in try fm.contentsOfDirectory(atPath: path.path) {
+                    try restoreModes(path.child(name), prefix + "/" + name, expected)
+                }
+            }
+            try fm.setAttributes([.posixPermissions: entry.mode], ofItemAtPath: path.path)
+        }
         let config = repo.child("repository.json"), head = repo.child("HEAD.json")
         let snapshots = repo.child("snapshots")
         if args == ["init"] {
@@ -360,7 +390,7 @@ public struct Sync {
                     let snapshot = try manifest(id)
                     if id == pending.snapshot {
                         guard snapshot.files == pending.after,
-                              try combined(roots.map { stored(folder(id), $0) }) == pending.after else {
+                              try verifiedRemote(roots.map { stored(folder(id), $0) }, pending.after) else {
                             throw Failure("Published snapshot failed recovery verification.", 6)
                         }
                         device.base = id
@@ -454,7 +484,7 @@ public struct Sync {
             let metadata = dir.child("manifest.json")
             try metadata.save(Snapshot(id: id, parent: current, created: Date(), media: names, traktor: versions, files: files))
             let saved: Snapshot = try metadata.read()
-            guard saved.id == id, saved.parent == current, saved.media == names, saved.traktor == versions, saved.files == files, try combined(roots.map { stored(dir, $0) }) == files else { throw Failure("Upload verification failed") }
+            guard saved.id == id, saved.parent == current, saved.media == names, saved.traktor == versions, saved.files == files, try verifiedRemote(roots.map { stored(dir, $0) }, files) else { throw Failure("Upload verification failed") }
             try check()
             guard try combined(roots) == files else { throw Failure("Library changed during upload") }
             let pending = PendingTransfer(kind: .publish, token: UUID(), repository: repository,
@@ -529,11 +559,12 @@ public struct Sync {
             }
         }
         let sources = roots.map { stored(folder(id), $0) }
-        guard try combined(sources) == snapshot.files else { throw Failure("Corrupt snapshot") }
+        guard try verifiedRemote(sources, snapshot.files) else { throw Failure("Corrupt snapshot") }
         for i in roots.indices {
             try check()
             report("Downloading " + roots[i].lastPathComponent)
             try fm.copyItem(at: sources[i], to: stages[i])
+            if network { try restoreModes(stages[i], key(roots[i]), snapshot.files) }
             try checkpoint("downloaded")
         }
         guard try combined(stages) == snapshot.files else { throw Failure("Download verification failed") }
