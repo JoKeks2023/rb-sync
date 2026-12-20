@@ -60,6 +60,18 @@ Use separate folders that do not contain one another. Keep **absolute track path
 
 Before switching back, check a familiar playlist, play a track, inspect a hot cue and verify the beatgrid. Then close the DJ apps, publish from the second Mac and pull on the first.
 
+## SMB reconnect and offline sets
+
+1. Connect the trusted share in Finder. Save the login in the macOS Keychain when prompted. Select the repository in RB Sync while the share is mounted.
+2. Run **Verify** after your first sync on each Mac. Check that the **SMB** row shows **Connected** before leaving home.
+3. Keep RB Sync running for **Auto-reconnect**. It checks at startup, after wake, on network and volume changes and before operations. Retries back off to five minutes. Disable automatic mounts when traveling on untrusted networks. **Sign In…** allows the system login prompt if the share is disconnected.
+
+RB Sync stores a credential-free server address, relative folder and repository ID in local preferences. macOS manages authentication. A new mount path is accepted only for the configured share and previously recorded repository ID.
+
+If the share is unreachable, use a Dock launcher or **Pull & Open** and choose **Open Offline**. This checks the local baseline, folder configuration, file presence and recovery state. The remote version remains unknown. Run **Verify** online for a full checksum audit. A new setup, missing cache, missing files or unfinished recovery can block offline launch.
+
+With auto-publish enabled, an offline publication is queued until connectivity returns and the DJ apps are closed. Otherwise publish manually. A remote change can cause a conflict. Confirm the result before switching Macs.
+
 ## Quick Sync before launch
 
 **Pull & Open** and the Dock launchers automatically reuse SHA-256 checksums when this Mac is already on the published version. RB Sync lists the local folders, checks file metadata and asks macOS for changes since the last scan. New or flagged files are read again. A new version, missing cache or unreliable event history triggers a full local scan.
@@ -109,7 +121,7 @@ The media folder set is fixed at first publication. Changing it needs a new repo
 
 | Situation | What to do |
 | :--- | :--- |
-| NAS offline | Keep the DJ apps closed. Reconnect the original share and retry. Never initialize a replacement over an unavailable share. |
+| NAS offline | Use **Sign In…** or [open offline](#smb-reconnect-and-offline-sets) with an existing local setup. Never initialize a replacement over an unavailable share. |
 | Both Macs changed | Preserve both local copies. The first successful publish advances HEAD. The other Mac keeps its edits locally. There is no automatic database merge or remote conflict branch. |
 | Wrong version | Open **History**, choose **Restore…** and review the selection. This replaces all selected folders. Previous folders remain beside them as `RB-Backup-*`. Publish the restored version to make it current. |
 | Interrupted transfer | Keep both DJ apps closed. Reconnect the original volumes and choose **Status**. Recovery can roll back folder swaps. Check the result and retry separately. If recovery stops, keep every backup and the local state. [Recovery guide](ARCHITECTURE.md#recovery) |

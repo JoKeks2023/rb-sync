@@ -1,6 +1,7 @@
 import RBSyncCore
 import SwiftUI
 import AppKit
+import Network
 import CryptoKit
 import UniformTypeIdentifiers
 
@@ -34,7 +35,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var automatic = UserDefaults.standard.bool(forKey: "automatic") {
         didSet {
             defaults.set(automatic, forKey: "automatic")
-            if !automatic { schedule.due = nil }
+            if !automatic { schedule.due = nil; defaults.removeObject(forKey: "queuedPublish") }
         }
     }
     var schedule = AutoPublish(lastNight: UserDefaults.standard.object(forKey: "night") as? Date)
@@ -43,6 +44,126 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     var window: NSWindow!
     var item: NSStatusItem!
     var ready: Bool { !busy && !repo.isEmpty }
+
+    @Published var share = UserDefaults.standard.data(forKey: "smbShare").flatMap { try? JSONDecoder().decode(SMBShare.self, from: $0) }
+    @Published var connection = "Checking"
+    @Published var reconnect = !UserDefaults.standard.bool(forKey: "disableReconnect") {
+        didSet {
+            defaults.set(!reconnect, forKey: "disableReconnect")
+            if reconnect { refreshConnection() }
+        }
+    }
+    private let network = NWPathMonitor()
+    private var nextProbe = Date.distantPast
+    private var delay = 10.0
+    private var probing = false
+    private var timedOut = false
+    private var waiting: ((Result<URL?, Error>) -> Void)?
+    private var probeID = UUID()
+
+    private func remember(_ value: SMBShare?) {
+        share = value
+        defaults.set(value.flatMap { try? JSONEncoder().encode($0) }, forKey: "smbShare")
+    }
+
+    private func discover() {
+        guard !repo.isEmpty, share?.identity == nil else { return }
+        let path = repo
+        DispatchQueue.global().async {
+            let value = SMBShare.capture(URL(fileURLWithPath: path))
+            DispatchQueue.main.async {
+                guard self.repo == path, self.share?.identity == nil, let value = value else { return }
+                self.remember(value)
+                self.refreshConnection()
+            }
+        }
+    }
+
+    @objc func refreshConnection() {
+        guard ready, share != nil, !probing, NSApp.modalWindow == nil else { return }
+        probe()
+    }
+
+    @objc func signIn() {
+        guard ready, share != nil, !probing else { return }
+        busy = true
+        probe(interactive: true) { _ in
+            self.busy = false
+            self.message = self.connection == "Connected" ? "NAS connected." : "Check the share and saved credentials in Finder."
+        }
+    }
+
+    private func probe(interactive: Bool = false, completion: ((Result<URL?, Error>) -> Void)? = nil) {
+        guard let config = share else { return }
+        if let completion = completion { waiting = completion }
+        guard !probing else {
+            if timedOut { DispatchQueue.main.async { self.finishWait(.success(nil)) } }
+            return
+        }
+        probing = true
+        timedOut = false
+        let token = UUID()
+        probeID = token
+        let mount = reconnect || interactive
+        if interactive { connection = "Signing in…" }
+        DispatchQueue.global(qos: .utility).async {
+            let result = Result { try config.connect(interactive: interactive, mount: mount) }
+            DispatchQueue.main.async {
+                guard self.probeID == token else { return }
+                self.probing = false
+                switch result {
+                case .success(let url?):
+                    self.connection = "Connected"
+                    self.delay = 10
+                    self.nextProbe = Date().addingTimeInterval(60)
+                    self.repo = url.path
+                    self.defaults.set(url.path, forKey: "repo")
+                case .success(nil):
+                    self.connection = "Offline"
+                    self.nextProbe = Date().addingTimeInterval(self.delay)
+                    self.delay = min(300, self.delay * 2)
+                case .failure:
+                    self.connection = "Check NAS"
+                    self.nextProbe = Date().addingTimeInterval(60)
+                }
+                self.updateStatusIcon()
+                self.finishWait(result)
+            }
+        }
+        if !interactive {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                guard self.probeID == token, self.probing else { return }
+                self.timedOut = true
+                self.connection = "Offline"
+                self.updateStatusIcon()
+                self.finishWait(.success(nil))
+            }
+        }
+    }
+
+    private func finishWait(_ result: Result<URL?, Error>) {
+        let callback = waiting
+        waiting = nil
+        callback?(result)
+    }
+
+    private func unavailable(_ command: String, opening: URL?) {
+        busy = false
+        message = "NAS offline. Check the network or use Sign In."
+        if command == "automatic" { defaults.set(true, forKey: "queuedPublish") }
+        guard let target = opening, let identity = share?.identity else { return }
+        let alert = NSAlert()
+        alert.messageText = "NAS unavailable"
+        alert.informativeText = "The remote version is unknown. Open the last local setup without pulling? Changes stay on this Mac until the next successful sync."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Retry")
+        alert.addButton(withTitle: "Open Offline")
+        switch alert.runModal() {
+        case .alertSecondButtonReturn: DispatchQueue.main.async { self.run(command, opening: target) }
+        case .alertThirdButtonReturn: execute(command, id: nil, opening: target, offline: identity)
+        default: break
+        }
+    }
 
     private static let menuMark: NSImage = {
         let image = NSImage(size: NSSize(width: 20, height: 16), flipped: true) { _ in
@@ -66,11 +187,12 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
 
     private func updateStatusIcon() {
         guard let button = item?.button else { return }
-        let symbol = busy ? "hourglass" : "exclamationmark.triangle.fill"
-        let status = busy ? "Working" : failed ? "Needs attention" : "Idle"
-        button.image = busy || failed ? NSImage(systemSymbolName: symbol, accessibilityDescription: status) : Self.menuMark
+        let symbol = busy ? "hourglass" : connection == "Offline" ? "network.slash" : "exclamationmark.triangle.fill"
+        let offline = share != nil && connection != "Connected"
+        let status = busy ? "Working" : failed ? "Needs attention" : offline ? connection : "Idle"
+        button.image = busy || failed || offline ? NSImage(systemSymbolName: symbol, accessibilityDescription: status) : Self.menuMark
         button.setAccessibilityLabel("RB Sync, " + status)
-        button.toolTip = message
+        button.toolTip = offline ? "SMB · " + connection : message
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -82,7 +204,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         updateStatusIcon()
         let menu = NSMenu()
-        for (title, action) in [("Open RB Sync", #selector(show)), ("Sync Now", #selector(syncNow)), ("Pull & Open rekordbox", #selector(openRB)), ("Pull & Open Traktor 3", #selector(openT3)), ("Pull & Open Traktor 4", #selector(openT4)), ("Quit RB Sync", #selector(quit))] {
+        for (title, action) in [("Open RB Sync", #selector(show)), ("Sync Now", #selector(syncNow)), ("Sign In to NAS…", #selector(signIn)), ("Pull & Open rekordbox", #selector(openRB)), ("Pull & Open Traktor 3", #selector(openT3)), ("Pull & Open Traktor 4", #selector(openT4)), ("Quit RB Sync", #selector(quit))] {
             menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
         }
         item.menu = menu
@@ -96,6 +218,18 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(terminated(_:)),
             name: NSWorkspace.didTerminateApplicationNotification, object: nil)
         Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.tick() }
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshConnection), name: name, object: nil)
+        }
+        network.pathUpdateHandler = { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.delay = 10
+                self?.nextProbe = .distantPast
+                self?.refreshConnection()
+            }
+        }
+        network.start(queue: DispatchQueue(label: "com.jokeks2023.rbsync.network"))
+        if share == nil { discover() } else { refreshConnection() }
         started = true
         if let target = pending {
             pending = nil
@@ -202,11 +336,18 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func tick() {
+        if Date() >= nextProbe, share != nil { refreshConnection() }
         guard automatic, ready, NSApp.modalWindow == nil else { return }
         let running = NSWorkspace.shared.runningApplications.contains { app in
             [app.bundleIdentifier, app.localizedName, app.executableURL?.path].compactMap { $0 }.contains(where: isDJProcess)
         }
-        guard schedule.take(at: Date(), available: !running) else { return }
+        let queued = defaults.bool(forKey: "queuedPublish")
+        guard !running, queued || schedule.take(at: Date(), available: true) else { return }
+        if share != nil && (connection != "Connected" || probing) {
+            defaults.set(true, forKey: "queuedPublish")
+            return
+        }
+        defaults.removeObject(forKey: "queuedPublish")
         defaults.set(schedule.lastNight, forKey: "night")
         run("automatic")
     }
@@ -268,7 +409,14 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         panel.prompt = "Choose"
         panel.message = kind
         guard panel.runModal() == .OK, let path = panel.url?.path else { return }
-        if kind == "Shared repository" { repo = path }
+        if kind == "Shared repository" {
+            probeID = UUID()
+            probing = false
+            repo = path
+            remember(SMBShare.capture(URL(fileURLWithPath: path)))
+            connection = "Checking"
+            nextProbe = .distantPast
+        }
         else if kind == "rekordbox" { library = path }
         else if kind == "Traktor Pro 3" { t3 = path }
         else if kind == "Traktor Pro 4" { t4 = path }
@@ -288,9 +436,28 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         if command == "restore" { automatic = false }
         busy = true
         failed = false
+        if share != nil {
+            message = "Checking NAS…"
+            probe { result in
+                switch result {
+                case .success(nil): self.unavailable(command, opening: opening)
+                case .failure(let error):
+                    self.busy = false
+                    self.failed = true
+                    self.message = (error as? Failure)?.message ?? "Cannot validate NAS repository."
+                case .success(.some): self.execute(command, id: id, opening: opening)
+                }
+            }
+        } else {
+            execute(command, id: id, opening: opening)
+        }
+    }
+
+    private func execute(_ command: String, id: String?, opening: URL?, offline: UUID? = nil) {
+        busy = true
         message = "Checking setup…"
         history = []
-        let engine = Sync(repo: URL(fileURLWithPath: repo), local: URL(fileURLWithPath: library),
+        let engine = Sync(repo: URL(fileURLWithPath: repo, isDirectory: true), local: URL(fileURLWithPath: library),
                           state: fm.homeDirectoryForCurrentUser.child("Library/Application Support/RBSync"),
                           media: folders.map { URL(fileURLWithPath: $0) },
                           traktor3: t3.isEmpty ? nil : URL(fileURLWithPath: t3),
@@ -302,15 +469,21 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         })
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                try engine.execute([command] + (id.map { [$0] } ?? []))
+                if let identity = offline {
+                    try engine.checkOffline(repository: identity)
+                } else {
+                    try engine.execute([command] + (id.map { [$0] } ?? []))
+                }
                 if opening != nil { try engine.check() }
                 DispatchQueue.main.async {
+                    if offline == nil, self.share?.identity == nil { self.discover() }
+                    if ["push", "sync", "automatic"].contains(command) { self.defaults.removeObject(forKey: "queuedPublish") }
                     if let target = opening {
                         NSWorkspace.shared.openApplication(at: target, configuration: .init()) { _, error in
                             DispatchQueue.main.async {
                                 self.busy = false
                                 self.failed = error != nil
-                                self.message = error?.localizedDescription ?? "Opened " + target.lastPathComponent
+                                self.message = error?.localizedDescription ?? (offline == nil ? "Opened " : "Opened offline · ") + target.lastPathComponent
                             }
                         }
                         return
@@ -389,7 +562,7 @@ struct Dashboard: View {
                 .foregroundColor(Graphite.muted)
             Spacer()
             Rectangle().fill(model.failed ? Color.red : Graphite.amber).frame(width: 7, height: 7)
-            Text(model.busy ? "WORKING" : model.failed ? "CHECK STATUS" : model.repo.isEmpty ? "SETUP" : "IDLE")
+            Text(model.busy ? "WORKING" : model.failed ? "CHECK STATUS" : model.share != nil && model.connection == "Offline" ? "OFFLINE" : model.repo.isEmpty ? "SETUP" : "IDLE")
                 .tracking(0.7).font(.system(size: 10, weight: .semibold))
         }
         .padding(.horizontal, 12).frame(height: 40).background(Graphite.rgb(0x36393c))
@@ -456,6 +629,15 @@ struct Dashboard: View {
             .padding(.horizontal, 9).frame(height: 25).background(Graphite.rgb(0x45494d))
             .overlay(alignment: .top) { Graphite.rgb(0x606469).frame(height: 1) }
             row("Shared repository", model.repo, "externaldrive")
+            if model.share != nil {
+                HStack(spacing: 8) {
+                    Image(systemName: "network")
+                    Text("SMB · " + model.connection).foregroundColor(Graphite.amber)
+                    Spacer()
+                    Toggle("Auto-reconnect", isOn: $model.reconnect)
+                    Button("Sign In…") { model.signIn() }.help("Use macOS to sign in and save credentials in Keychain.")
+                }.padding(.horizontal, 8).frame(height: 27)
+            }
             row("rekordbox", model.library, "music.note.list")
             row("Traktor Pro 3", model.t3, "record.circle")
             row("Traktor Pro 4", model.t4, "record.circle")

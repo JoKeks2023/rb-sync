@@ -560,3 +560,81 @@ extension SyncTests {
         }
     }
 }
+
+extension SyncTests {
+    func testSMBEndpointStripsSecrets() throws {
+        var parts = URLComponents()
+        parts.scheme = "smb"
+        parts.host = "NAS.invalid"
+        parts.path = "/DJ Music"
+        parts.user = "example"
+        parts.password = UUID().uuidString
+        parts.query = "private"
+        let url = try XCTUnwrap(SMBShare.endpoint(try XCTUnwrap(parts.url)))
+        XCTAssertNil(url.user)
+        XCTAssertNil(url.password)
+        XCTAssertNil(url.query)
+        XCTAssertEqual(url.host, "nas.invalid")
+        XCTAssertEqual(url.lastPathComponent, "DJ Music")
+    }
+
+    func testSMBRemountAndWrongRepository() throws {
+        try fixture { a, _ in
+            let id: UUID = try a.repo.child("repository.json").read()
+            var parts = URLComponents()
+            parts.scheme = "smb"
+            parts.host = "nas.invalid"
+            parts.path = "/Music"
+            let server = try XCTUnwrap(parts.url)
+            let share = SMBShare(server: server, components: ["repo"], identity: id)
+            let old = a.repo.deletingLastPathComponent()
+            let new = old.child("Music-1")
+            try new.make()
+            XCTAssertNil(try share.resolve(volumes: []) { _ in server })
+            XCTAssertNil(try share.resolve(volumes: [old]) { _ in nil })
+            try fm.moveItem(at: a.repo, to: new.child("repo"))
+            let result = try share.resolve(volumes: [old, new]) { $0 == new ? server : nil }
+            XCTAssertEqual(result?.path, new.child("repo").path)
+            try new.child("repo/repository.json").save(UUID())
+            XCTAssertThrowsError(try share.resolve(volumes: [new]) { _ in server })
+            let invalid = SMBShare(server: server, components: [".."], identity: id)
+            XCTAssertThrowsError(try invalid.resolve(volumes: [new]) { _ in server })
+        }
+    }
+
+    func testOfflineLaunchGuards() throws {
+        try fixture { a, b in
+            let id: UUID = try a.repo.child("repository.json").read()
+            let state = b.state.child("state.json")
+            let before = try Data(contentsOf: state)
+            try fm.moveItem(at: a.repo, to: a.repo.deletingLastPathComponent().child("detached"))
+            try b.checkOffline(repository: id)
+            XCTAssertThrowsError(try b.checkOffline(repository: UUID()))
+            let journal = b.state.child("pending.json")
+            try Data().write(to: journal)
+            XCTAssertThrowsError(try b.checkOffline(repository: id))
+            try fm.removeItem(at: journal)
+            try fm.removeItem(at: b.media[0].child("song.wav"))
+            XCTAssertThrowsError(try b.checkOffline(repository: id))
+            XCTAssertEqual(try Data(contentsOf: state), before)
+        }
+    }
+}
+
+extension SyncTests {
+    func testReconnectRequiresValidatedMount() throws {
+        let volume = fm.temporaryDirectory
+        let config = SMBShare(server: volume, components: [], identity: nil)
+        var requests = 0
+        func request() { requests += 1 }
+        XCTAssertNil(try config.reconnect(mount: false, lookup: { nil }, request: request))
+        XCTAssertEqual(requests, 0)
+        XCTAssertEqual(try config.reconnect(mount: true, lookup: { requests == 1 ? volume : nil }, request: request), volume)
+        XCTAssertEqual(requests, 1)
+        XCTAssertNil(try config.reconnect(mount: true, lookup: { nil }, request: request))
+        XCTAssertEqual(requests, 2)
+        XCTAssertNil(try config.reconnect(mount: true, lookup: { throw POSIXError(.ENETDOWN) }, request: request))
+        XCTAssertThrowsError(try config.reconnect(mount: true, lookup: { throw POSIXError(.EACCES) }, request: request))
+        XCTAssertEqual(requests, 2)
+    }
+}
