@@ -8,9 +8,9 @@ func location(_ key: String, _ path: String) -> URL {
     env[key].map { URL(fileURLWithPath: $0) } ?? home.child(path)
 }
 guard let path = env["RB_REPO"], path.hasPrefix("/"),
-      (args.count == 1 && ["init","status","push","pull","sync","history"].contains(args[0]))
+      (args.count == 1 && ["init","status","push","pull","sync","verify","history"].contains(args[0]))
       || (args.count == 2 && args.first == "restore") else {
-    print("RB_REPO=/absolute/path rb-sync init|status|push|pull|sync|history|restore <id>")
+    print("RB_REPO=/absolute/path rb-sync init|status|push|pull|sync|verify|history|restore <id>")
     exit(2)
 }
 do {

@@ -80,7 +80,7 @@ extension SyncTests {
         XCTAssertEqual(try Data(contentsOf: b.traktor4!.child("collection.nml")), Data([4]))
         let id: UUID = try repo.child("HEAD.json").read()
         let files = try a.scan(repo.child("snapshots").child(id.uuidString))
-        XCTAssertEqual(files.keys.filter { $0.hasSuffix("track.wav") }, ["/media/Music/track.wav"])
+        XCTAssertFalse(files.keys.contains { $0.hasSuffix("track.wav") })
         b.traktor3 = nil
         XCTAssertThrowsError(try b.execute(["push"]))
         XCTAssertTrue(isDJProcess("/Applications/Traktor Pro 4/Traktor.app/Contents/MacOS/Traktor"))
@@ -413,6 +413,109 @@ extension SyncTests {
             try Data([9]).write(to: remote)
             XCTAssertThrowsError(try receiver.execute(["restore", id.uuidString]))
             try assertVersion(b, 2)
+        }
+    }
+}
+
+extension SyncTests {
+    func testDeltaRoundTripAndPeerConfirmation() throws {
+        try fixture { first, second in
+            var a = first, b = second
+            var output = ""
+            a.report = { output = $0 }
+            b.report = { output = $0 }
+            let head = a.repo.child("HEAD.json")
+            let old: UUID = try head.read()
+            try Data([1]).write(to: a.media[0].child("song.wav"))
+            let inode = try fm.attributesOfItem(atPath: b.media[0].path)[.systemFileNumber] as? NSNumber
+            try a.execute(["push"])
+            XCTAssertTrue(output.contains("1 uploaded · 1 reused"), output)
+            let current: UUID = try head.read()
+            let folder = a.repo.child("snapshots").child(current.uuidString)
+            XCTAssertFalse(try folder.child("media").exists())
+            try a.execute(["status"])
+            XCTAssertTrue(output.contains("older or different snapshot"), output)
+            try b.execute(["pull"])
+            XCTAssertTrue(output.contains("1 downloaded · 1 reused"), output)
+            XCTAssertEqual(try fm.attributesOfItem(atPath: b.media[0].path)[.systemFileNumber] as? NSNumber, inode)
+            try b.execute(["verify"])
+            try a.execute(["verify"])
+            XCTAssertEqual(output.components(separatedBy: "local + NAS verified").count, 3, output)
+            try Data([8]).write(to: b.media[0].child("song.wav"))
+            XCTAssertThrowsError(try b.execute(["verify"]))
+            try a.execute(["status"])
+            XCTAssertTrue(output.contains("local differences"), output)
+            try b.execute(["restore", old.uuidString])
+            try assertVersion(b, 1)
+            try b.execute(["restore", current.uuidString])
+            XCTAssertEqual(try b.scan(b.local), try a.scan(a.local))
+            try Data([9]).write(to: a.repo.child("snapshots").child(old.uuidString).child("media/Tracks/song.wav"))
+            XCTAssertThrowsError(try b.execute(["verify"]))
+            try a.execute(["status"])
+            XCTAssertTrue(output.contains("NAS check failed"), output)
+            XCTAssertThrowsError(try b.execute(["restore", current.uuidString]))
+            XCTAssertEqual(try b.scan(b.media[0]), try a.scan(a.media[0]))
+        }
+    }
+
+    func testRenameAndSkippedGenerations() throws {
+        try fixture { a, b in
+            try a.execute(["push"])
+            let prior: UUID = try a.repo.child("HEAD.json").read()
+            let music = a.media[0]
+            try fm.moveItem(at: music.child("song.wav"), to: music.child("mix.wav"))
+            try a.execute(["push"])
+            let renamed: UUID = try a.repo.child("HEAD.json").read()
+            let snapshot: Snapshot = try a.repo.child("snapshots").child(renamed.uuidString).child("manifest.json").read()
+            XCTAssertEqual(snapshot.origins?["media/Tracks/mix.wav"]?.snapshot, prior)
+            try Data([7]).write(to: a.local.child("master.db"))
+            try a.execute(["push"])
+            try b.execute(["pull"])
+            XCTAssertEqual(try b.scan(b.media[0]), try a.scan(music))
+            try fm.removeItem(at: music.child("mix.wav"))
+            try a.execute(["push"])
+            try b.execute(["pull"])
+            XCTAssertFalse(try b.media[0].child("mix.wav").exists())
+            try b.execute(["restore", renamed.uuidString])
+            XCTAssertEqual(try Data(contentsOf: b.media[0].child("mix.wav")), Data([2]))
+        }
+    }
+}
+
+extension SyncTests {
+    func testDeltaInterruptedWithUntouchedMedia() throws {
+        try fixture { a, b in
+            try Data([1]).write(to: a.media[0].child("song.wav"))
+            try a.execute(["push"])
+            var interrupted = b
+            interrupted.checkpoint = { if $0 == "swapped" { throw Failure("Stop") } }
+            XCTAssertThrowsError(try interrupted.execute(["pull"]))
+            expectRecovery(b)
+            try assertVersion(b, 1)
+            try b.execute(["pull"])
+            XCTAssertEqual(try b.scan(b.local), try a.scan(a.local))
+            try b.execute(["verify"])
+        }
+    }
+
+    func testLegacySnapshotUpgradeAndMissingOrigin() throws {
+        try fixture { a, b in
+            let id: UUID = try a.repo.child("HEAD.json").read()
+            let folder = a.repo.child("snapshots").child(id.uuidString)
+            let url = folder.child("manifest.json")
+            var legacy: Snapshot = try url.read()
+            legacy.digest = nil
+            try url.save(legacy)
+            try b.execute(["verify"])
+            try Data([1]).write(to: a.media[0].child("song.wav"))
+            try a.execute(["push"])
+            try b.execute(["pull"])
+            try b.execute(["restore", id.uuidString])
+            try assertVersion(b, 1)
+            try fm.removeItem(at: folder.child("COMPLETE"))
+            XCTAssertThrowsError(try a.execute(["verify"]))
+            try Data([7]).write(to: a.local.child("master.db"))
+            XCTAssertThrowsError(try a.execute(["push"]))
         }
     }
 }

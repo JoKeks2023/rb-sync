@@ -2,11 +2,21 @@
 
 Each device keeps a UUID, repository UUID, base and full baseline manifest in local state. A local advisory lock serializes operations sharing that state. Publication compares repeated scans of the original, staging and remote copies. Each UUID directory stays unpublished until COMPLETE and a HEAD update under an exclusive directory lock. Readers follow HEAD and parent links. Only cooperating clients on storage supporting exclusive mkdir and atomic file replacement are supported.
 
-Downloads verify source and staged trees before an exclusive rename or atomic directory swap. FileManager copies metadata. SHA-256 covers regular file bytes. Paths, empty directories, sizes and POSIX modes are compared. Links and special files are rejected. ACLs, extended attributes and timestamps are not independently verified. Network shares can synthesize permissions. RB Sync verifies remote paths, types, sizes and file hashes against the manifest, then restores ordinary POSIX modes on the local staging tree and rechecks the full tree before installation. Special permission bits are rejected on network transfers. Restrict access to the share independently of the local permissions.
+Downloads verify staged content against the manifest before an exclusive rename or atomic directory swap. FileManager copies metadata. SHA-256 covers regular file bytes. Paths, empty directories, sizes and POSIX modes are compared. Links and special files are rejected. ACLs, extended attributes and timestamps are not independently verified. Network shares can synthesize permissions. RB Sync verifies remote paths, types, sizes and file hashes against the manifest, then restores ordinary POSIX modes on the local staging tree and rechecks the full tree before installation. Special permission bits are rejected on network transfers. Restrict access to the share independently of the local permissions.
 
 Process checks use running application metadata and process paths at operation boundaries. They cannot prevent a launch during a copy. Keep rekordbox closed throughout. The desktop launcher waits for a successful pull. Background publication uses the same base check and publication lock as manual push. No automatic pruning. All history is retained. After interruption inspect state, HEAD, backups and orphan staging folders. Only remove a stale publish.lock after confirming all writers have stopped. A crash between replacement and state update may require explicit restore. Never promote incomplete folders manually.
 
 Use trusted storage only. Snapshots and manifests contain private data in plaintext. Hashes detect corruption, not malicious replacements.
+
+## Incremental snapshots
+
+The files table is the entire logical tree. New manifests carry a SHA-256 digest of normalized paths, modes, sizes and file hashes in sorted order. A missing origins field means the snapshot has the legacy full layout. Otherwise each unchanged regular file has a direct reference to the immutable snapshot ID and logical path holding its bytes. Paths without references use the current snapshot directory. No ancestor replay is required. Directory entries and changed permissions are reconstructed from the new manifest. Treat all older snapshots as live dependencies.
+
+The writer indexes the preceding inventory by file hash. It stages, uploads and rereads the new payloads, checks source completion markers, then uses the existing locked publication protocol. File equality concerns the data fork, size and tracked permissions. Timestamps, ACLs and extended attributes are outside the checksum contract. A changed file transfers in full. New snapshots can reuse renamed content but do not search deleted history for duplicates.
+
+A normal pull reuses SHA-256 matches locally, skips unchanged roots and verifies staged roots before installation. It still needs temporary local space for changed roots. Restore reads the selected version from the repository. Normal operations do not reread unchanged remote bytes. Use Verify to detect bit rot or missing referenced payloads. Verify scans the entire current version and does not audit unreferenced history.
+
+Each device writes its latest local confirmation under devices using a random UUID. Status compares snapshot IDs and tree digests. Receipts are timestamped observations on a trusted share, not authentication or a distributed lock. A later local scan does not clear a failed NAS check for that version. A successful full verification does.
 
 ## Multiple roots
 

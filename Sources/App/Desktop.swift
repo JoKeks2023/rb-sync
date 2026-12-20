@@ -402,6 +402,7 @@ struct Dashboard: View {
                 Button("Pull") { model.run("pull") }
                 Button("Publish") { model.run("push") }
                 Button("Status") { model.run("status") }
+                Button("Verify") { model.run("verify") }.help("Check all local and NAS files with SHA-256 and compare device receipts")
             }.disabled(!model.ready)
             Spacer(minLength: 4)
             Button("Dock Apps…") { model.revealDockApps() }

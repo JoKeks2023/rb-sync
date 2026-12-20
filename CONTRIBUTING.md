@@ -16,3 +16,8 @@ python3 Scripts/fault_test.py /path/to/rb-sync --smb /Volumes/Example/TestFolder
 The optional directory must already exist on a mounted SMB share. The test creates a random temporary subdirectory there and two isolated local setups. It supplies all library, media, profile and state paths explicitly. It sends SIGKILL only to its own CLI children. A timing miss counts as a failure. The harness cleans up its own test directories on ordinary exit. If the mount vanishes, a temporary folder may remain.
 
 The scenarios cover a partial upload, a held publication lock, a staged download, interruption between local swaps, recovery, conflicts and restore. These are process crashes on one Mac with two simulated devices. Filesystem caches survive. They do not establish power-loss durability or simultaneous cross-host behavior. Do not cut power to production devices or interrupt shared infrastructure.
+
+
+## Incremental transfers
+
+Run `python3 Scripts/delta_test.py /path/to/rb-sync` locally or append `--smb /Volumes/Example/TestFolder`. This uses two disposable profiles, a synthetic track and a playlist edit. It checks stored payload, both verification receipts and rollback.

@@ -30,6 +30,20 @@ Each Mac keeps a local library. When you finish a session, **Publish** saves the
 > [!WARNING]
 > **Edit on one Mac at a time.** RB Sync can check which apps are running locally. It cannot see a session on the other Mac. This is a pre-release build. Start with disposable copies, keep an independent backup and test playback before a gig.
 
+## Transfer changes, keep the full history
+
+Publish once to seed the NAS. Each subsequent snapshot lists the complete setup and points to earlier copies of unchanged files. Changing a playlist uploads the changed database file and the manifest. The other Mac reuses matching local tracks. Files are compared by SHA-256, including when a track was renamed.
+
+**Update both Macs before publishing with this version.** Existing full snapshots remain readable. Older clients cannot reconstruct incremental snapshots. Keep the whole repository together. Deleting a snapshot folder manually can break newer versions.
+
+### Check both Macs
+
+1. Close the DJ apps, publish on the first Mac and pull on the second.
+2. Run **Verify** on each Mac. It reads the complete current setup locally and from the NAS. Use it before a gig or whenever storage integrity is in doubt.
+3. Open **Status**. Look for the same HEAD and **local + NAS verified** for both device IDs. Check the timestamps. A routine sync reports **local matched HEAD** when it has checked just the local tree against the manifest.
+
+These are last-known checks. An offline Mac can change after its last report. A failed verification leaves your libraries in place. Preserve both copies and investigate differences before restoring.
+
 ## First sync
 
 [Build the four apps in Xcode](INSTALLATION.md) and mount the same private NAS share on both Macs. Close rekordbox and Traktor. Start on the Mac that already has the set you want to transfer.
@@ -72,9 +86,9 @@ The menu bar shows transfer arrows when idle, an hourglass during work and a war
 | :--- | :--- |
 | Entire rekordbox folder, including databases, artwork and analysis | Drivers, licenses and settings stored elsewhere |
 | Selected Traktor roots, including collections, settings and backups | Conversion of playlists or cues between DJ apps |
-| One full copy of each selected media folder | Music outside those folders |
+| All selected media, with unchanged files referenced from earlier versions | Music outside those folders |
 
-Each version includes a SHA-256 manifest. Plan space for full snapshots, staging and local backups. History is retained indefinitely. Files and manifests are stored in plaintext on the share.
+Each version includes a SHA-256 manifest. Plan space for the first full copy, changed files, manifests, staging and local backups. A restore downloads the complete selected version. History is retained indefinitely. Files and manifests are stored in plaintext on the share.
 
 <details>
 <summary><strong>Adding Traktor to an existing setup</strong></summary>

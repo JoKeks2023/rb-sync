@@ -37,13 +37,80 @@ struct Entry: Codable, Equatable {
     let hash: String?
 }
 typealias Tree = [String: Entry]
-struct Snapshot: Codable {
+struct Origin: Codable, Equatable {
+    let snapshot: UUID
+    let path: String
+}
+
+private struct Confirmation: Codable {
+    let snapshot: UUID
+    let digest: String
+    let checked: Date
+    let matches: Bool
+    let audit: Bool?
+}
+
+// Use normalized paths and explicit field boundaries, independent of JSON key order.
+private func fingerprint(_ files: Tree) -> String {
+    var hash = SHA256()
+    for path in files.keys.sorted() {
+        let entry = files[path]!
+        let name = path.precomposedStringWithCanonicalMapping
+        hash.update(data: Data("\(name.utf8.count):\(name):\(entry.mode):\(entry.size):\(entry.hash ?? "-")\n".utf8))
+    }
+    return Data(hash.finalize()).base64EncodedString()
+}
+
+private func checkedPath(_ name: String, below base: URL) throws -> URL {
+    guard !name.contains("\0"), !name.isEmpty else { throw Failure("Invalid snapshot path") }
+    var url = base
+    for component in name.split(separator: "/", omittingEmptySubsequences: false) {
+        guard !component.isEmpty, component != ".", component != ".." else { throw Failure("Invalid snapshot component") }
+        url = url.child(String(component))
+    }
+    return url
+}
+
+private func payloadPath(_ path: String, in directory: URL) throws -> URL {
+    let name = path.hasPrefix("/") ? "library" + path : path
+    guard ["library/", "media/", "traktor3/", "traktor4/"].contains(where: name.hasPrefix) else {
+        throw Failure("Invalid file namespace")
+    }
+    return try checkedPath(name, below: directory)
+}
+
+private func fileIndex(_ tree: Tree) -> [String: String] {
+    var result: [String: String] = [:]
+    for (name, entry) in tree {
+        if let hash = entry.hash { result[hash] = name }
+    }
+    return result
+}
+
+private func references(for files: Tree, parent: Snapshot?) -> [String: Origin] {
+    guard let parent = parent else { return [:] }
+    let index = fileIndex(parent.files)
+    var result = [String: Origin]()
+    for (path, entry) in files {
+        guard let hash = entry.hash, let other = index[hash] else { continue }
+        let source = parent.files[path]?.hash == hash ? path : other
+        guard parent.files[source]?.size == entry.size else { continue }
+        result[path] = parent.origins?[source] ?? Origin(snapshot: parent.id, path: source)
+    }
+    return result
+}
+
+struct Snapshot: Codable, Equatable {
     let id: UUID
     let parent: UUID?
     let created: Date
     let media: [String]?
     let traktor: [String]?
     let files: Tree
+    var origins: [String: Origin]? = nil
+    var digest: String? = nil
+
+    var treeDigest: String { digest ?? fingerprint(files) }
 }
 struct State: Codable {
     let repository: UUID
@@ -304,7 +371,49 @@ public struct Sync {
             let marker: UUID = try dir.child("COMPLETE").read()
             let snapshot: Snapshot = try dir.child("manifest.json").read()
             guard marker == id, snapshot.id == id else { throw Failure("Invalid snapshot") }
+            if let digest = snapshot.digest, digest != fingerprint(snapshot.files) {
+                throw Failure("Manifest checksum mismatch")
+            }
+            if let links = snapshot.origins {
+                guard snapshot.digest != nil, links.allSatisfy({ snapshot.files[$0.key]?.hash != nil && $0.value.snapshot != id }) else {
+                    throw Failure("Invalid payload reference")
+                }
+            }
             return snapshot
+        }
+        func source(_ snapshot: Snapshot, path: String) throws -> URL {
+            let address = snapshot.origins?[path] ?? Origin(snapshot: snapshot.id, path: path)
+            return try payloadPath(address.path, in: folder(address.snapshot))
+        }
+        // Keep the normal path proportional to the number of source versions,
+        // not one SMB stat request per unchanged track.
+        func checkOrigins(_ snapshot: Snapshot) throws {
+            guard let links = snapshot.origins else { return }
+            for id in Set(links.values.map(\.snapshot)) {
+                let marker: UUID = try folder(id).child("COMPLETE").read()
+                guard marker == id else { throw Failure("Missing source snapshot. Run Verify.") }
+            }
+        }
+        func verifyAll(_ snapshot: Snapshot) throws {
+            try checkOrigins(snapshot)
+            if snapshot.origins == nil {
+                guard try verifiedRemote(roots.map { stored(folder(snapshot.id), $0) }, snapshot.files)
+                else { throw Failure("Corrupt snapshot") }
+                return
+            }
+            for (path, entry) in snapshot.files where entry.hash != nil {
+                let url = try source(snapshot, path: path)
+                guard let actual = try scan(url)[""], actual.hash == entry.hash, actual.size == entry.size else {
+                    throw Failure("NAS checksum mismatch. Keep local copies and inspect the repository.")
+                }
+            }
+        }
+        func localURL(_ path: String) throws -> URL {
+            for root in roots {
+                let prefix = key(root) + "/"
+                if path.hasPrefix(prefix) { return try checkedPath(String(path.dropFirst(prefix.count)), below: root) }
+            }
+            throw Failure("Unknown local root")
         }
         if args == ["history"] {
             var next = current, seen = Set<UUID>()
@@ -355,6 +464,7 @@ public struct Sync {
                 guard new != nil else { throw Failure("Incomplete recovery manifest") }
                 let active = try root.exists() ? scan(root) : nil
                 let spare = try backup.exists() ? scan(backup) : nil
+                if old == new && active == old && spare == nil { continue }
                 if active == old && spare == new { continue }
                 guard active == new && spare == old else {
                     throw Failure("Recovery stopped. A folder changed or is missing. Preserve all RB-Backup folders and verify the original volumes.", 6)
@@ -389,10 +499,8 @@ public struct Sync {
                     guard seen.insert(id).inserted else { throw Failure("Invalid history") }
                     let snapshot = try manifest(id)
                     if id == pending.snapshot {
-                        guard snapshot.files == pending.after,
-                              try verifiedRemote(roots.map { stored(folder(id), $0) }, pending.after) else {
-                            throw Failure("Published snapshot failed recovery verification.", 6)
-                        }
+                        guard snapshot.files == pending.after else { throw Failure("Publication mismatch", 6) }
+                        try verifyAll(snapshot)
                         device.base = id
                         device.files = pending.after
                         try commit(pending)
@@ -406,12 +514,67 @@ public struct Sync {
             try fm.removeItem(at: journal)
             throw Failure("Recovered an interrupted transfer. No further action ran. Review Status and backups, then retry.", 6)
         }
+        let confirmations = repo.child("devices")
+        func confirm(_ snapshot: Snapshot, matches: Bool, audit: Bool? = nil) throws {
+            if !(try file.exists()) { try file.save(device) }
+            try fm.createDirectory(at: confirmations, withIntermediateDirectories: true)
+            let url = confirmations.child(device.device.uuidString + ".json")
+            let previous: Confirmation? = try? url.read()
+            let failedAudit = previous?.snapshot == snapshot.id && previous?.audit == false
+            let stamp = Confirmation(snapshot: snapshot.id, digest: snapshot.treeDigest,
+                                     checked: Date(), matches: matches, audit: audit ?? (failedAudit ? false : nil))
+            try url.save(stamp)
+        }
+        func summary(_ snapshot: Snapshot) throws -> String {
+            let hash = snapshot.treeDigest
+            var lines = ["HEAD \(snapshot.id.uuidString.prefix(8)) · SHA-256 \(hash.prefix(12))…"]
+            var otherDevices = 0
+            if try confirmations.exists() {
+                let peers = try fm.contentsOfDirectory(atPath: confirmations.path)
+                for name in peers.sorted() where name.hasSuffix(".json") {
+                    guard let peer = UUID(uuidString: String(name.dropLast(5))) else { continue }
+                    let label = peer == device.device ? "This Mac" : "Mac " + String(name.prefix(6))
+                    guard let stamp: Confirmation = try? confirmations.child(name).read() else {
+                        lines.append(label + " · unreadable receipt")
+                        continue
+                    }
+                    if peer != device.device { otherDevices += 1 }
+                    let same = stamp.snapshot == snapshot.id && stamp.digest == hash
+                    let status: String
+                    if !same { status = "older or different snapshot" }
+                    else if stamp.audit == false { status = "NAS check failed" }
+                    else if !stamp.matches { status = "local differences" }
+                    else { status = stamp.audit == true ? "local + NAS verified" : "local matched HEAD" }
+                    lines.append("\(label) · \(status) · \(stamp.checked.formatted())")
+                }
+            }
+            if otherDevices == 0 { lines.append("Second Mac unconfirmed") }
+            guard try head.read() as UUID? == snapshot.id else { throw Failure("HEAD changed. Refresh Status.") }
+            return lines.joined(separator: "\n")
+        }
+        func finish(_ snapshot: Snapshot, _ message: String) {
+            do {
+                try confirm(snapshot, matches: true)
+                report(message)
+            } catch {
+                report(message + " · Could not record device check. Run Verify again.")
+            }
+        }
         report("Base " + (device.base?.uuidString ?? "none") + " · HEAD " + (current?.uuidString ?? "empty"))
-        if args == ["status"] { return }
-        try check()
         let published = try current.map(manifest)
+        if args == ["status"] {
+            if let snapshot = published {
+                let base = device.base?.uuidString.prefix(8) ?? "none"
+                report("Base \(base) · " + (try summary(snapshot)))
+            }
+            return
+        }
+        try check()
         if args == ["launch"] && current == nil { throw Failure("Publish the first snapshot before launching.") }
         if args == ["automatic"] && device.base == nil { throw Failure("Sync manually before enabling automatic publication.") }
+        if let snapshot = published, device.base == current, device.files != snapshot.files {
+            throw Failure("Stored baseline differs from the published manifest. Check the repository before syncing.", 7)
+        }
         let previous = published?.traktor ?? []
         let adding = Set(previous).isSubset(of: versions)
         if current != nil && previous != versions && !(args == ["push"] && adding) {
@@ -421,6 +584,26 @@ public struct Sync {
             throw Failure("Media folder names must match the published setup. Use a new repository and state to change the set.")
         }
         let original = try combined(roots)
+        if args == ["verify"] {
+            guard let snapshot = published else { throw Failure("No published snapshot") }
+            guard original == snapshot.files else {
+                try confirm(snapshot, matches: false)
+                throw Failure("Local files differ from HEAD. Check local edits or pull before verifying.", 7)
+            }
+            report("Checking every NAS file against SHA-256…")
+            do {
+                try verifyAll(snapshot)
+            } catch {
+                try? confirm(snapshot, matches: true, audit: false)
+                throw error
+            }
+            try check()
+            guard try head.read() as UUID? == current, try config.read() as UUID == repository,
+                  try combined(roots) == original else { throw Failure("Setup changed during verification. Retry.", 7) }
+            try confirm(snapshot, matches: true, audit: true)
+            report("Local and NAS checks passed · " + (try summary(snapshot)))
+            return
+        }
         // An empty destination for a newly added profile has no edits.
         var baseline = original
         if let prior = device.files {
@@ -432,6 +615,14 @@ public struct Sync {
         let behind = device.base != current
         let restore = args.first == "restore"
         let conflict = Failure("Conflict. Back up local changes and use restore <id> to explicitly select a snapshot.", 4)
+        if let snapshot = published, !behind && !restore && original == snapshot.files {
+            guard try head.read() as UUID? == current else { throw conflict }
+            finish(snapshot, "Up to date · SHA-256 matched · 0 files transferred")
+            return
+        }
+        if let snapshot = published, changed && original != snapshot.files && (behind || args == ["pull"] || args == ["launch"]) {
+            try? confirm(snapshot, matches: false)
+        }
         if args == ["automatic"] && !changed { report("No local changes"); return }
         if args == ["launch"] && !behind {
             guard roots.allSatisfy({ original?[key($0)] != nil }) else { throw Failure("Missing local folder. Check the setup before launching.") }
@@ -446,18 +637,21 @@ public struct Sync {
                 }
             }
             if !changed { report("Up to date"); return }
-            if let id = current { _ = try manifest(id) }
-            let cost = try storageCost(files)
-            let metadataBytes = UInt64(try JSONEncoder().encode(files).count)
+            let id = UUID(), dir = folder(id)
+            let links = references(for: files, parent: published)
+            let snapshot = Snapshot(id: id, parent: current, created: Date(), media: names, traktor: versions,
+                                    files: files, origins: links.isEmpty ? nil : links, digest: fingerprint(files))
+            try checkOrigins(snapshot)
+            let delta = files.filter { links[$0.key] == nil }
+            let cost = try storageCost(delta)
+            let metadataBytes = UInt64(try JSONEncoder().encode(snapshot).count)
             try requireSpace([(state, cost), (state, metadataBytes * 3), (snapshots, cost),
                               (snapshots, metadataBytes)], capacity: capacity)
-            let id = UUID(), dir = folder(id)
             let stage = state.child(id.uuidString)
             try check()
             try stage.make()
             defer { try? fm.removeItem(at: stage) }
             try dir.make()
-            // Never remove a remote tree once publication could have started.
             var publishing = false
             defer {
                 if !publishing, (try? config.read() as UUID) == repository,
@@ -465,26 +659,48 @@ public struct Sync {
                     try? fm.removeItem(at: dir)
                 }
             }
-            if !media.isEmpty {
-                try stage.child("media").make()
-                try dir.child("media").make()
-            }
-            for root in roots {
+            if links.isEmpty {
+                if !media.isEmpty {
+                    try stage.child("media").make()
+                    try dir.child("media").make()
+                }
+                for root in roots {
+                    try check()
+                    report("Staging " + root.lastPathComponent)
+                    try fm.copyItem(at: root, to: stored(stage, root))
+                }
+                guard try combined(roots.map { stored(stage, $0) }) == files else { throw Failure("Local copy changed") }
+                for root in roots {
+                    try check()
+                    report("Uploading " + root.lastPathComponent)
+                    try fm.copyItem(at: stored(stage, root), to: stored(dir, root))
+                    try checkpoint("uploaded")
+                }
+                guard try verifiedRemote(roots.map { stored(dir, $0) }, files) else { throw Failure("Upload verification failed") }
+            } else {
+                let changedFiles = delta.filter { $0.value.hash != nil }
+                report("Uploading \(changedFiles.count) files · reusing \(links.count)")
+                for (path, entry) in changedFiles {
+                    let staged = try payloadPath(path, in: stage)
+                    try fm.createDirectory(at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.copyItem(at: localURL(path), to: staged)
+                    guard try scan(staged)[""] == entry else { throw Failure("Staging verification failed") }
+                }
                 try check()
-                report("Staging " + root.lastPathComponent)
-                try fm.copyItem(at: root, to: stored(stage, root))
-            }
-            guard try combined(roots.map { stored(stage, $0) }) == files else { throw Failure("Local copy changed") }
-            for root in roots {
-                try check()
-                report("Uploading " + root.lastPathComponent)
-                try fm.copyItem(at: stored(stage, root), to: stored(dir, root))
-                try checkpoint("uploaded")
+                for (path, entry) in changedFiles {
+                    let remote = try payloadPath(path, in: dir)
+                    try fm.createDirectory(at: remote.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.copyItem(at: payloadPath(path, in: stage), to: remote)
+                    try checkpoint("uploaded")
+                    guard let copy = try scan(remote)[""], copy.hash == entry.hash, copy.size == entry.size else {
+                        throw Failure("Upload verification failed")
+                    }
+                }
             }
             let metadata = dir.child("manifest.json")
-            try metadata.save(Snapshot(id: id, parent: current, created: Date(), media: names, traktor: versions, files: files))
+            try metadata.save(snapshot)
             let saved: Snapshot = try metadata.read()
-            guard saved.id == id, saved.parent == current, saved.media == names, saved.traktor == versions, saved.files == files, try verifiedRemote(roots.map { stored(dir, $0) }, files) else { throw Failure("Upload verification failed") }
+            guard saved == snapshot else { throw Failure("Manifest verification failed") }
             try check()
             guard try combined(roots) == files else { throw Failure("Library changed during upload") }
             let pending = PendingTransfer(kind: .publish, token: UUID(), repository: repository,
@@ -508,7 +724,7 @@ public struct Sync {
                 try checkpoint("beforeHead")
                 try check()
                 guard try config.read() as UUID == repository, try mutex.child(pending.token.uuidString).exists(),
-                      try head.read() as UUID? == current, try manifest(id).files == files else {
+                      try head.read() as UUID? == current, try manifest(id) == snapshot else {
                     throw Failure("Publication interrupted. Check the original share and run Status.", 6)
                 }
                 try head.save(id)
@@ -525,7 +741,8 @@ public struct Sync {
                 try? pending.release(mutex)
                 throw error
             }
-            report("Published " + id.uuidString)
+            let sent = delta.values.filter { $0.hash != nil }.count
+            finish(snapshot, "Published \(id.uuidString) · \(sent) uploaded · \(links.count) reused")
             return
         }
         if !restore && !behind { report(changed ? "Local changes pending" : "Up to date"); return }
@@ -539,16 +756,24 @@ public struct Sync {
             }
             guard cursor == id else { throw Failure("Snapshot is outside published history") }
         }
-        let snapshot = try manifest(id)
+        guard let snapshot = try (restore ? manifest(id) : published) else { throw Failure("No published snapshot") }
         if !restore && changed && original != snapshot.files && !(device.base == nil && original?.keys.allSatisfy { roots.map(key).contains($0) } == true) { throw conflict }
         guard (snapshot.media ?? []) == names, (snapshot.traktor ?? []) == versions else { throw Failure("Snapshot folder configuration differs. Restore to a separate matching setup.") }
+        try checkOrigins(snapshot)
         let pending = PendingTransfer(kind: .install, token: UUID(), repository: repository,
                                       snapshot: id, paths: pathsInOrder, before: original, after: snapshot.files)
         let stages = roots.indices.map { pending.backup(roots[$0], index: $0) }
+        var unchanged = Set<Int>()
+        var downloaded = 0, reused = 0
         var storage = [(state, UInt64(try JSONEncoder().encode(pending).count) +
                                UInt64(try JSONEncoder().encode(published?.files).count))]
-        for root in roots {
+        for (i, root) in roots.enumerated() {
             guard let entries = part(snapshot.files, root) else { throw Failure("Missing snapshot root") }
+            if !restore && entries == part(original, root) {
+                unchanged.insert(i)
+                reused += entries.values.filter { $0.hash != nil }.count
+                continue
+            }
             storage.append((root.deletingLastPathComponent(), try storageCost(entries)))
         }
         try requireSpace(storage, capacity: capacity)
@@ -558,22 +783,59 @@ public struct Sync {
                 for stage in stages { try? fm.removeItem(at: stage) }
             }
         }
-        let sources = roots.map { stored(folder(id), $0) }
-        guard try verifiedRemote(sources, snapshot.files) else { throw Failure("Corrupt snapshot") }
-        for i in roots.indices {
-            try check()
-            report("Downloading " + roots[i].lastPathComponent)
-            try fm.copyItem(at: sources[i], to: stages[i])
-            if network { try restoreModes(stages[i], key(roots[i]), snapshot.files) }
-            try checkpoint("downloaded")
+        let installs = roots.indices.filter { !unchanged.contains($0) }
+        if snapshot.origins == nil && (restore || original == nil || original?.values.contains(where: { $0.hash != nil }) == false) {
+            let sources = roots.map { stored(folder(id), $0) }
+            for i in installs {
+                try check()
+                report("Downloading " + roots[i].lastPathComponent)
+                try fm.copyItem(at: sources[i], to: stages[i])
+                if network { try restoreModes(stages[i], key(roots[i]), snapshot.files) }
+                try checkpoint("downloaded")
+            }
+            downloaded = snapshot.files.values.filter { $0.hash != nil }.count
+        } else {
+            let index = fileIndex(original ?? [:])
+            for i in installs {
+                try check()
+                guard let entries = part(snapshot.files, roots[i]), entries[""]?.hash == nil else {
+                    throw Failure("Invalid root in manifest")
+                }
+                try stages[i].make()
+                for (relative, entry) in entries where entry.hash == nil && !relative.isEmpty {
+                    let child = try checkedPath(String(relative.dropFirst()), below: stages[i])
+                    try fm.createDirectory(at: child, withIntermediateDirectories: true)
+                }
+                for (relative, entry) in entries {
+                    guard let hash = entry.hash else { continue }
+                    let path = key(roots[i]) + relative
+                    let child = try checkedPath(String(relative.dropFirst()), below: stages[i])
+                    let match = original?[path]?.hash == hash ? path : index[hash]
+                    if let match = match, !restore {
+                        try fm.copyItem(at: localURL(match), to: child)
+                        reused += 1
+                    } else {
+                        try fm.copyItem(at: source(snapshot, path: path), to: child)
+                        downloaded += 1
+                    }
+                }
+                try restoreModes(stages[i], key(roots[i]), snapshot.files)
+                try checkpoint("downloaded")
+            }
         }
-        guard try combined(stages) == snapshot.files else { throw Failure("Download verification failed") }
+        // Untouched roots are verified by the active-tree scan below. Avoid
+        // reading a large, unchanged media collection twice in succession.
+        for i in installs {
+            guard try scan(stages[i]) == part(snapshot.files, roots[i]) else {
+                throw Failure("Download verification failed")
+            }
+        }
         guard try combined(roots) == original, try head.read() as UUID? == current,
               try config.read() as UUID == repository else { throw conflict }
         try check()
         try writeJournal(pending)
         journalStarted = true
-        for i in roots.indices {
+        for i in installs {
             let exists = original?[key(roots[i])] != nil
             try check()
             guard renamex_np(stages[i].path, roots[i].path, UInt32(exists ? RENAME_SWAP : RENAME_EXCL)) == 0 else {
@@ -593,6 +855,12 @@ public struct Sync {
         try commit(pending)
         try checkpoint("afterState")
         try fm.removeItem(at: journal)
-        report("Installed " + id.uuidString)
+        let result = "Installed \(id.uuidString) · \(downloaded) downloaded · \(reused) reused"
+        if current == id {
+            finish(snapshot, result)
+        } else {
+            if let published = published { try? confirm(published, matches: published.files == snapshot.files) }
+            report(result)
+        }
     }
 }
