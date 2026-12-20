@@ -66,6 +66,7 @@ public final class CloudStorage: StorageProvider, SnapshotTransport {
     private let root: String
     private var tip = ""
     private var repository = UUID()
+    private var meter: TransferMeter?
     private var staged: Data?
     private var stagedID: UUID?
     private var objects = [String: [Block]]()
@@ -132,11 +133,13 @@ public final class CloudStorage: StorageProvider, SnapshotTransport {
         var digest = SHA256()
         var size: UInt64 = 0
         for block in blocks {
-            let bytes = try download(block)
-            size += UInt64(bytes.count)
-            guard size <= entry.size else { throw Failure("Cloud object exceeds manifest size.") }
-            digest.update(data: bytes)
-            try file.write(contentsOf: bytes)
+            try autoreleasepool {
+                let bytes = try download(block)
+                size += UInt64(bytes.count)
+                guard size <= entry.size else { throw Failure("Cloud object exceeds manifest size.") }
+                digest.update(data: bytes)
+                try file.write(contentsOf: bytes)
+            }
         }
         guard size == entry.size, Data(digest.finalize()).base64EncodedString() == hash else {
             throw Failure("Cloud file checksum mismatch.")
@@ -145,6 +148,11 @@ public final class CloudStorage: StorageProvider, SnapshotTransport {
     }
 
     func prepare(_ snapshot: Snapshot, directory: URL) throws {
+        var unique = Tree()
+        for entry in snapshot.files.values {
+            if let hash = entry.hash, objects[hash] == nil { unique[hash] = entry }
+        }
+        meter?.begin("Uploading and verifying cloud blocks", tree: unique)
         var additions = [String: [Block]]()
         for (path, entry) in snapshot.files {
             guard let hash = entry.hash, objects[hash] == nil, additions[hash] == nil else { continue }
@@ -152,13 +160,21 @@ public final class CloudStorage: StorageProvider, SnapshotTransport {
             defer { try? file.close() }
             var blocks = [Block]()
             var digest = SHA256()
-            while let bytes = try file.read(upToCount: blockSize), !bytes.isEmpty {
-                digest.update(data: bytes)
-                blocks.append(try upload(bytes, resumable: true))
+            while true {
+                let more = try autoreleasepool { () throws -> Bool in
+                    guard let bytes = try file.read(upToCount: blockSize), !bytes.isEmpty else { return false }
+                    digest.update(data: bytes)
+                    blocks.append(try upload(bytes, resumable: true))
+                    meter?.add(UInt64(bytes.count))
+                    return true
+                }
+                if !more { break }
             }
             guard Data(digest.finalize()).base64EncodedString() == hash else { throw Failure("Staged content changed.") }
             additions[hash] = blocks
+            meter?.file()
         }
+        meter?.begin("Committing cloud version")
         let data = try JSONEncoder().encode(Version(snapshot: snapshot, objects: additions))
         var blocks = [Block]()
         for start in stride(from: 0, to: data.count, by: blockSize) {
@@ -183,6 +199,9 @@ public final class CloudStorage: StorageProvider, SnapshotTransport {
     }
 
     public func execute(_ engine: Sync, _ arguments: [String]) throws {
+        meter = engine.progress.map { TransferMeter(sink: $0) }
+        defer { meter = nil }
+        meter?.begin("Checking cloud history")
         guard validKey(root), arguments != ["init"] else { throw Failure("Use Cloud Setup to create a repository.") }
         let statePrefix = engine.state.standardizedFileURL.resolvingSymlinksInPath().path.lowercased() + "/"
         let roots = engine.media + [engine.local] + [engine.traktor3, engine.traktor4].compactMap { $0 }

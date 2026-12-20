@@ -1029,3 +1029,144 @@ extension SyncTests {
         }
     }
 }
+
+extension SyncTests {
+    func testProgressThroughSSDCopyAndPull() throws {
+        let temp = fm.temporaryDirectory.child(UUID().uuidString)
+        try temp.make()
+        defer { try? fm.removeItem(at: temp) }
+        let folder = temp.child("Repository")
+        try folder.make()
+        var a = Sync(repo: folder, local: temp.child("A"), state: temp.child("sa"), check: {})
+        try a.execute(["init"])
+        try a.local.make()
+        try a.local.child("Subfolder").make()
+        let bytes = Data(repeating: 3, count: 3500000)
+        try bytes.write(to: a.local.child("Subfolder/song"))
+        try Data([1]).write(to: a.local.child("master.db"))
+        var events = [TransferProgress]()
+        a.progress = { events.append($0) }
+        a.directSSD = true
+        try a.execute(["push"])
+        for phase in ["Calculating local SHA-256 checksums", "Copying to SSD", "Verifying SSD checksums", "Rechecking source checksums"] {
+            let item = try XCTUnwrap(events.last(where: { $0.phase == phase }), phase)
+            XCTAssertEqual(item.files, 2, phase)
+            XCTAssertEqual(item.bytes, 3500001, phase)
+            XCTAssertEqual(item.fraction, 1, phase)
+        }
+        var b = Sync(repo: folder, local: temp.child("B"), state: temp.child("sb"), check: {})
+        b.progress = a.progress
+        try b.execute(["pull"])
+        XCTAssertEqual(try Data(contentsOf: b.local.child("Subfolder/song")), bytes)
+        try b.execute(["verify"])
+        try Data([9]).write(to: a.local.child("master.db"))
+        try a.execute(["push"])
+        try b.execute(["pull"])
+        XCTAssertEqual(try Data(contentsOf: b.local.child("master.db")), Data([9]))
+    }
+}
+
+extension SyncTests {
+    func testMeterTimeAndCache() throws {
+        var clock = 0.0
+        var output = [TransferProgress]()
+        let meter = TransferMeter(sink: { output.append($0) }, now: { clock })
+        let entry = Entry(mode: 0o600, size: 400, hash: "test")
+        meter.begin("Check", tree: ["a": entry, "b": entry])
+        XCTAssertNil(output.last?.remaining)
+        meter.file(cachedSize: 400)
+        clock = 2
+        meter.add(100)
+        let partial = try XCTUnwrap(output.last)
+        XCTAssertEqual(partial.fraction, 0.625)
+        XCTAssertEqual(partial.remaining, 6)
+        XCTAssertEqual(partial.bytesPerSecond, 50)
+        XCTAssertEqual(partial.cached, 1)
+        meter.add(300)
+        meter.file()
+        XCTAssertEqual(output.last?.fraction, 1)
+        XCTAssertNil(output.last?.remaining)
+        meter.begin("Empty", tree: ["empty": Entry(mode: 0o600, size: 0, hash: "test")])
+        XCTAssertEqual(output.last?.fraction, 0)
+        meter.file()
+        XCTAssertEqual(output.last?.fraction, 1)
+    }
+}
+
+extension SyncTests {
+    private func memoryBytes() throws -> UInt64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { throw Failure("Cannot read test memory usage") }
+        return info.phys_footprint
+    }
+
+    func testBoundedHashMemory() throws {
+        let root = fm.temporaryDirectory.child(UUID().uuidString)
+        try root.make()
+        defer { try? fm.removeItem(at: root) }
+        let engine = Sync(repo: root, local: root, state: root, check: {})
+        for i in 0..<16 {
+            let path = root.child("Synthetic-\(i)")
+            try Data([UInt8(i)]).write(to: path)
+            let file = try FileHandle(forWritingTo: path)
+            try file.truncate(atOffset: 8 * 1024 * 1024)
+            try file.close()
+        }
+        let start = try memoryBytes()
+        let tree = try engine.scan(root)
+        let end = try memoryBytes()
+        print("HASH_FOOTPRINT", start, end)
+        XCTAssertEqual(tree.count, 17)
+        XCTAssertLessThan(end, start + 64 * 1024 * 1024)
+    }
+}
+
+extension SyncTests {
+    func testLargeHashAndCopyFootprint() throws {
+        let temp = fm.temporaryDirectory.child(UUID().uuidString)
+        try temp.make()
+        defer { try? fm.removeItem(at: temp) }
+        let source = temp.child("source"), repository = temp.child("disk")
+        try source.make()
+        try repository.make()
+        var a = Sync(repo: repository, local: source, state: temp.child("A"), report: { _ in }, check: {})
+        try a.execute(["init"])
+        a.directSSD = true
+        var peak: UInt64 = 0
+        let sample: (TransferProgress) -> Void = { _ in peak = max(peak, (try? self.memoryBytes()) ?? 0) }
+        a.progress = sample
+        func synthetic(_ target: URL, _ length: UInt64) throws {
+            try Data([1]).write(to: target)
+            let file = try FileHandle(forWritingTo: target)
+            try file.truncate(atOffset: length)
+            try file.close()
+        }
+        for i in 0..<32 { try synthetic(source.child("item-\(i)"), 16 * 1024 * 1024) }
+        let start = try memoryBytes()
+        try a.execute(["push"])
+        var b = Sync(repo: repository, local: temp.child("target"), state: temp.child("B"), report: { _ in }, check: {})
+        b.directSSD = true
+        b.progress = sample
+        try b.execute(["pull"])
+        try b.execute(["verify"])
+        print("COPY_MEMORY", start, peak, try memoryBytes())
+        XCTAssertLessThan(peak, start + 128 * 1024 * 1024)
+        let large = temp.child("large")
+        try large.make()
+        for i in 0..<352 { try synthetic(large.child("track-\(i)"), 128 * 1024 * 1024) }
+        let meter = TransferMeter(sink: sample)
+        peak = 0
+        let before = try memoryBytes()
+        try meter.inventory([large])
+        let files = try a.scan(large, pass: QuickScan(), meter: meter)
+        print("LARGE_MEMORY", before, peak, try memoryBytes(), files.count)
+        XCTAssertLessThan(peak, before + 64 * 1024 * 1024)
+        XCTAssertEqual(files.count, 353)
+    }
+}
