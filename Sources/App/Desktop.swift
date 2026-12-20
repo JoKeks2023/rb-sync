@@ -1,6 +1,7 @@
 import RBSyncCore
 import SwiftUI
 import AppKit
+import CryptoKit
 import UniformTypeIdentifiers
 
 final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
@@ -13,6 +14,12 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         exit(0)
     }
     let defaults = UserDefaults.standard
+    @Published var useDJIcons = UserDefaults.standard.bool(forKey: "useDJIcons") {
+        didSet {
+            defaults.set(useDJIcons, forKey: "useDJIcons")
+            refreshDockIcons()
+        }
+    }
     @Published var repo = UserDefaults.standard.string(forKey: "repo") ?? ""
     @Published var library = UserDefaults.standard.string(forKey: "library") ?? fm.homeDirectoryForCurrentUser.child("Library/Pioneer/rekordbox").path
     @Published var t3 = UserDefaults.standard.string(forKey: "t3") ?? ""
@@ -83,6 +90,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         main.addItem(appItem)
         appItem.submenu = menu.copy() as? NSMenu
         NSApp.mainMenu = main
+        refreshDockIcons()
         show()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(terminated(_:)),
             name: NSWorkspace.didTerminateApplicationNotification, object: nil)
@@ -100,7 +108,80 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         if started { launch(target.title) } else { pending = target }
     }
 
+    private func refreshDockIcons() {
+        for deck in DockTarget.allCases {
+            updateDockIcon(deck)
+        }
+    }
+
+    private func updateDockIcon(_ deck: DockTarget) {
+        let launcher = Bundle.main.bundleURL.deletingLastPathComponent().child(deck.launcher)
+        guard launcher.resolvingSymlinksInPath().standardizedFileURL.path == launcher.standardizedFileURL.path,
+              Bundle(url: launcher)?.bundleIdentifier == deck.identifier else { return }
+
+        let workspace = NSWorkspace.shared
+        let key = "managedIcon-" + launcher.path
+        guard useDJIcons || defaults.object(forKey: key) != nil else { return }
+        // Finder stores custom application icons in the resource fork of Icon<CR>.
+        // Fail closed on unreadable icons and legacy ownership flags.
+        let iconFile = launcher.child("Icon\r")
+        func fingerprint() -> Data? {
+            guard let data = try? Data(contentsOf: iconFile.child("..namedfork/rsrc")),
+                  !data.isEmpty else { return nil }
+            return Data(SHA256.hash(data: data))
+        }
+        guard let entries = try? fm.contentsOfDirectory(atPath: launcher.path) else { return }
+        let hasIcon = entries.contains("Icon\r")
+        if hasIcon {
+            guard let owned = defaults.data(forKey: key), fingerprint() == owned else {
+                message = "Preserved a custom Finder icon for " + deck.title
+                return
+            }
+        } else {
+            // An icon removed by the user must not be reinstalled on refresh.
+            if defaults.object(forKey: key) != nil {
+                if !useDJIcons { defaults.removeObject(forKey: key) }
+                return
+            }
+            guard let values = try? launcher.resourceValues(forKeys: [.customIconKey]),
+                  values.customIcon == nil else { return }
+        }
+        guard useDJIcons, let source = defaults.url(forKey: "app-" + deck.title),
+              source.isFileURL, let app = Bundle(url: source),
+              let executable = app.executableURL, fm.isExecutableFile(atPath: executable.path) else {
+            // Only clear a custom icon previously installed by RB Sync.
+            if hasIcon && !useDJIcons {
+                if workspace.setIcon(nil, forFile: launcher.path, options: []) {
+                    defaults.removeObject(forKey: key)
+                } else {
+                    message = "Could not reset the Dock icon for " + deck.title
+                }
+            }
+            return
+        }
+
+        let original = workspace.icon(forFile: source.path)
+        let icon = NSImage(size: NSSize(width: 512, height: 512), flipped: false) { rect in
+            original.draw(in: rect)
+            NSColor(calibratedRed: 0.45, green: 0.93, blue: 0.57, alpha: 1).setFill()
+            NSBezierPath(roundedRect: NSRect(x: 332, y: 28, width: 152, height: 132),
+                         xRadius: 28, yRadius: 28).fill()
+            Self.menuMark.draw(in: NSRect(x: 348, y: 46, width: 120, height: 96))
+            return true
+        }
+        if workspace.setIcon(icon, forFile: launcher.path, options: []) {
+            if let digest = fingerprint() {
+                defaults.set(digest, forKey: key)
+            } else {
+                message = "Could not verify the Dock icon. Future changes require manual review."
+            }
+        } else {
+            message = "Could not update the Dock icon for " + deck.title
+        }
+    }
+
     func revealDockApps() {
+        refreshDockIcons()
         let folder = Bundle.main.bundleURL.deletingLastPathComponent()
         NSWorkspace.shared.activateFileViewerSelecting(DockTarget.allCases.map { folder.child($0.launcher) })
 
@@ -160,6 +241,9 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                 return
             }
             defaults.set(url, forKey: key)
+            if let deck = DockTarget.allCases.first(where: { $0.title == title }) {
+                updateDockIcon(deck)
+            }
             target = url
         }
         if let target = target { run("launch", opening: target) }
@@ -288,6 +372,8 @@ struct Dashboard: View {
                 Button("Publish") { model.run("push") }
                 Button("Status") { model.run("status") }
                 Spacer()
+                Toggle("DJ icons", isOn: $model.useDJIcons)
+                    .help("Use installed DJ app icons with a sync badge. Turn off to remove custom Finder icons before strict signature checks.")
                 Button("Dock Apps…") { model.revealDockApps() }
                     .help("Reveal launchers in Finder. Drag them to your Dock.")
                     .disabled(model.busy)
