@@ -1,0 +1,44 @@
+# RB Sync maintainer handoff
+
+Start here if taking over the local v1 work. The immediate task is to diagnose an interrupted first SSD sync safely. The product goal is the same usable DJ setup on a gig Mac and a studio Mac, including rekordbox, Traktor Pro 3 and 4 and shared media. Communicate with the owner in German.
+
+## Find the right checkout first
+
+- The app lives on local branch `codex/v1-prep` in the linked worktree `.build/v1-prep` under the outer checkout. The outer checkout is a separate website branch with uncommitted changes. Leave it intact. Run `git worktree list`, then check `git status -sb` and `git log -5 --oneline` inside the app worktree. Do not clean the outer build directory. It contains the app worktree and private packages.
+- The latest tested app revision is `376771c`, version **0.2.2 (4)**. `2ff0f48` is the 0.2.1 installer revision. Use `git show 2ff0f48:Sources/Core/Sync.swift` for comparison without switching branches. A fresh clone of JoKeks2023/rb-sync may lack this local work.
+- Local v1 preparation only. Do not push, merge, publish a release, replace an installation or distribute a development-signed build by default. Windows is deferred. Keep macOS 12 as the deployment target, with macOS 13.7.7 and 27 as priority systems.
+- Before **every** commit, push or merge follow [CONTRIBUTING](CONTRIBUTING.md). Check the diff, staged files, author and committer aliases, GitHub noreply addresses, binaries and history being shared. Run `git diff --cached --check` and `.githooks/check`. Keep personal paths, disk labels, hostnames, raw logs, credentials, signing identities and libraries out of Git.
+
+## Current incident and safe next step
+
+The other Mac ran **0.2.1**, selected **Sync** with an exFAT SSD, saw a disk-full/quota error and then **Base none · HEAD empty**. Free space was reported on both volumes. We lack the free space immediately before the run, total capacity, selected folder sizes and file count, failing operation and underlying system error. No reproduction yet.
+
+- With no local base and no published HEAD, Sync takes the publish path if local data qualifies. HEAD empty describes the selected repository. It does not prove that the SSD is empty or that the source was lost. Confirm the selected repository and whether the user chose External SSD or a regular folder on that disk. Only External SSD skips a full local payload stage.
+- 0.2.1 has no Resume button or durable copy record. Its normal error path tries to remove an incomplete unpublished upload. Space seen afterwards may have been reclaimed. 0.2.2 cannot resume that earlier attempt. Keep the original data, repository, backups and state intact. Never empty the disk, manually promote a snapshot, delete a lock or use Restore as a diagnostic.
+- First ask for aggregate sizes and timing only. Avoid collecting paths or personal screenshots. Check whether a completed version was expected on this disk. If yes, resolve the repository identity before any new publish. Keep DJ apps closed. Status can perform recovery and is not a read-only diagnostic.
+- The preflight error gives required and available bytes. The generic runtime message combines ENOSPC, EDQUOT and Cocoa out-of-space errors. It cannot identify the failing volume. exFAT allocation rounding is a hypothesis. The current estimate adds 4 KiB per entry and a 16 MiB reserve per device. Also evaluate metadata, temporary writes and local staging. Separately test synthesized permissions and metadata copying on exFAT because local verification compares modes.
+- Next implement per-phase, privacy-safe diagnostics in `Sync.execute`, `requireSpace`, `storageCost` and the copy paths. Preserve underlying error domain/code, logical destination (local state, local staging, repository), operation, measured free space when available and recovery guidance. Do not print full paths. Compare estimates with allocation on a disposable volume before changing the estimator. Do not claim 0.2.2 fixes the space error.
+- Add synthetic regression tests for local versus SSD write failures, nested Cocoa errors, many small files, partial uploads, insufficient remaining capacity and unchanged HEAD. Confirm recovery after retry and verify both trees. Never trigger a real disk-full condition on a working volume.
+
+## Build and verification constraints
+
+Use **only Xcode MCP** for builds and tests. Reuse an existing connection and workspace to avoid repeated permission prompts. List workspaces, select the app worktree's `RBSync.xcodeproj`, shared scheme `RBSync`, destination My Mac. Use `BuildProject` and `RunAllTests` with that workspace ID. If MCP is unavailable, report the blocker. No xcodebuild, SwiftPM or CLI test harness fallback. The general contributor instructions describe other workflows.
+
+Use synthetic data in isolated temporary directories only. Never inspect, modify or disconnect production media, run a live sync, or launch real DJ apps against user libraries. For SMB testing use only the explicitly approved codex test folder and a unique subfolder. Hardware tests require disposable devices and coordination with the owner.
+
+Last run at the tested revision passed **48/48** XCTest cases via Xcode MCP. The resume tests simulate detachment, corrupted blocks, remount, interrupted pull, first publish, confirmed import and concurrent HEAD changes. They exercise the core directly. Hardware disconnects, GUI mount notifications, power loss and real exFAT behavior remain unverified.
+
+Private archive relative to this worktree: `../RB-Sync-Installer-0.2.2.zip`. SHA-256 `c91974631db930209d750679ea7f5c51ba0bc3eb2d98e54e4efd131c744ee0db`. Installer, app and three launchers verified for arm64 and x86_64, Apple Development signed, minimum macOS 12, no notarization. The committed project uses local ad hoc signing. Keep any distribution configuration outside committed changes.
+
+## Code map and remaining v1 work
+
+| Area | Start here |
+| --- | --- |
+| Snapshot protocol, publication locks, SHA-256, restore and recovery | [Sync.swift](Sources/Core/Sync.swift) and [architecture](ARCHITECTURE.md) |
+| SSD identity, block comparison and staging | [ExternalSSD.swift](Sources/Core/ExternalSSD.swift) and [SSD recovery](ARCHITECTURE.md#ssd-copy-recovery) |
+| SwiftUI, menu bar, mount events, scheduled publication and launch | [Desktop.swift](Sources/App/Desktop.swift), [DockTarget.swift](Sources/Core/DockTarget.swift) |
+| Progress and launch cache | [TransferProgress.swift](Sources/Core/TransferProgress.swift), [QuickScan.swift](Sources/Core/QuickScan.swift) |
+| Storage | [Storage.swift](Sources/Core/Storage.swift), [SMB.swift](Sources/Core/SMB.swift), [Rclone.swift](Sources/Core/Rclone.swift), [DriveAPI.swift](Sources/Core/DriveAPI.swift), [CloudLogin.swift](Sources/Core/CloudLogin.swift) |
+| Installer and tests | [Installation.swift](Sources/Core/Installation.swift), [installation guide](INSTALLATION.md), [SyncTests.swift](Tests/SyncTests.swift) |
+
+Read [V1.md](V1.md) and [TWO-MAC-TEST.md](TWO-MAC-TEST.md) before release work. Absolute music path checks including actual rekordbox references are outstanding. A matching tree alone cannot establish that tracks resolve. Test an already exported disposable USB on the other Mac for Sync Manager recognition and incremental updates. Real SMB faults, independent Mac compatibility, cloud authentication and distribution validation remain open. Treat [spec.md](spec.md) as the original design brief. The code and tested revision define current behavior.

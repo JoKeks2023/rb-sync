@@ -22,6 +22,14 @@ Each device writes its latest local confirmation under devices using a random UU
 
 Media entries use a media/folder namespace alongside the library in one manifest. The engine verifies all folders before installation, then swaps media first and the library last. A failed swap triggers reverse-order recovery if the process check still permits it. A crash or process launch can interrupt this sequence. Inspect each folder and adjacent backups before resuming.
 
+## SSD copy recovery
+
+From 0.2.2, External SSD mode saves a per-device `ssd-transfer.json` in the local SSD state directory before copying. The record binds the volume, repository, HEAD, base, ordered roots, command, transaction, snapshot and tree fingerprints. Publish writes into `.RB-Partial-<snapshot UUID>` at the repository root. Pull and confirmed import stage beside the destination roots in transaction-specific `RB-Backup-*` paths. Those paths can hold previous user data after installation. Never delete them as a generic cleanup step.
+
+When the original disk returns or the app starts with it connected, the desktop app queues an interrupted copy independently of Sync on connect. It waits for the local DJ apps to close. A changed baseline, HEAD, path list or local tree blocks reuse. Existing blocks are read and compared with the source in 1 MiB chunks. Missing, truncated or damaged blocks are written again. Final checksum checks still run. A resume saves writes but can require substantial reads.
+
+Once the commit journal has been written and synced, the copy record is removed. Recovery then follows the journal procedure below. **Forget…** discards a copy request only and can leave partial files occupying space. Version 0.2.1 did not create these records and its failed copies cannot be resumed by updating.
+
 ## Recovery
 
 1. Keep both DJ applications closed. Mount the original share and local volumes. Keep the same library paths, media folder order and RB Sync state directory.
