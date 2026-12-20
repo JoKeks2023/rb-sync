@@ -169,3 +169,217 @@ extension SyncTests {
         XCTAssertNil(DockTarget.request(directory.child("Launch.rbsync"), beside: desktop))
     }
 }
+
+extension SyncTests {
+    private func fixture(_ body: (Sync, Sync) throws -> Void) throws {
+        let root = fm.temporaryDirectory.child(UUID().uuidString)
+        try root.make()
+        defer { try? fm.removeItem(at: root) }
+        let repo = root.child("repo")
+        try repo.make()
+        func device(_ name: String) throws -> Sync {
+            let dir = root.child(name)
+            try dir.make()
+            return Sync(repo: repo, local: dir.child("library"), state: dir.child("state"),
+                        media: [dir.child("Tracks")], report: { _ in }, check: {})
+        }
+        let a = try device("A"), b = try device("B")
+        try a.execute(["init"])
+        try a.local.make()
+        try a.media[0].make()
+        try writeVersion(a, 1)
+        try a.execute(["push"])
+        try b.execute(["pull"])
+        try writeVersion(a, 2)
+        try body(a, b)
+    }
+
+    private func writeVersion(_ device: Sync, _ version: UInt8) throws {
+        try Data([version]).write(to: device.local.child("master.db"))
+        try Data([version]).write(to: device.media[0].child("song.wav"))
+    }
+
+    private func assertVersion(_ device: Sync, _ version: UInt8) throws {
+        XCTAssertEqual(try Data(contentsOf: device.local.child("master.db")), Data([version]))
+        XCTAssertEqual(try Data(contentsOf: device.media[0].child("song.wav")), Data([version]))
+    }
+
+    private func expectRecovery(_ device: Sync, command: String = "status") {
+        XCTAssertThrowsError(try device.execute([command])) { error in
+            XCTAssertEqual((error as? Failure)?.code, 6, String(describing: error))
+        }
+    }
+
+    func testCrashAtEveryInstallBoundary() throws {
+        for point in ["swapped1", "swapped2", "beforeState", "afterState"] {
+            try fixture { a, b in
+                try a.execute(["push"])
+                var interrupted = b, count = 0
+                interrupted.checkpoint = { step in
+                    if step == "swapped" { count += 1 }
+                    if (step == "swapped" ? step + String(count) : step) == point { throw Failure("Stop") }
+                }
+                XCTAssertThrowsError(try interrupted.execute(["pull"]))
+                XCTAssertTrue(try b.state.child("pending.json").exists())
+                expectRecovery(b, command: "launch")
+                try assertVersion(b, point == "afterState" ? 2 : 1)
+                XCTAssertFalse(try b.state.child("pending.json").exists())
+                try b.execute(["pull"])
+                try assertVersion(b, 2)
+            }
+        }
+    }
+
+    func testRecoveryRefusesModifiedFilesAndRunningApps() throws {
+        try fixture { a, b in
+            try a.execute(["push"])
+            var interrupted = b
+            interrupted.checkpoint = { if $0 == "swapped" { throw Failure("Stop") } }
+            XCTAssertThrowsError(try interrupted.execute(["pull"]))
+            var running = b
+            running.check = { throw Failure("Running", 3) }
+            XCTAssertThrowsError(try running.execute(["status"]))
+            try Data([9]).write(to: b.media[0].child("song.wav"))
+            expectRecovery(b, command: "automatic")
+            XCTAssertEqual(try Data(contentsOf: b.media[0].child("song.wav")), Data([9]))
+            XCTAssertTrue(try b.state.child("pending.json").exists())
+        }
+    }
+
+    func testPublicationBoundaries() throws {
+        for point in ["uploaded", "beforeComplete", "beforeHead", "afterHead"] {
+            try fixture { a, b in
+                let head = a.repo.child("HEAD.json")
+                let old: UUID = try head.read()
+                var interrupted = a
+                interrupted.checkpoint = { if $0 == point { throw Failure("Stop") } }
+                XCTAssertThrowsError(try interrupted.execute(["push"]))
+                let now: UUID = try head.read()
+                XCTAssertEqual(old == now, point != "afterHead")
+                if point != "uploaded" { expectRecovery(a) }
+                try a.execute(["push"])
+                if point == "afterHead" { XCTAssertEqual(try head.read() as UUID, now) }
+                try b.execute(["pull"])
+                try assertVersion(b, 2)
+            }
+        }
+    }
+
+    func testSpacePreflightAndWriteFailure() throws {
+        try fixture { a, b in
+            let head = a.repo.child("HEAD.json")
+            let old: UUID = try head.read()
+            for folder in [a.state, a.repo.child("snapshots")] {
+                var limited = a
+                limited.capacity = { $0.path == folder.path ? 0 : UInt64.max }
+                XCTAssertThrowsError(try limited.execute(["push"])) {
+                    XCTAssertEqual(($0 as? Failure)?.code, 5)
+                }
+                XCTAssertEqual(try head.read() as UUID, old)
+            }
+            try a.execute(["push"])
+            var limited = b
+            limited.capacity = { _ in 0 }
+            XCTAssertThrowsError(try limited.execute(["pull"]))
+            try assertVersion(b, 1)
+            for point in ["downloaded", "beforeState"] {
+                var full = b
+                full.checkpoint = { if $0 == point { throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)) } }
+                XCTAssertThrowsError(try full.execute(["pull"])) { XCTAssertEqual(($0 as? Failure)?.code, 5) }
+                if point == "beforeState" { expectRecovery(b) }
+                try assertVersion(b, 1)
+            }
+        }
+    }
+}
+
+extension SyncTests {
+    func testInterruptedFirstInstallAndRestore() throws {
+        try fixture { a, b in
+            let first: UUID = try a.repo.child("HEAD.json").read()
+            try a.execute(["push"])
+            var fresh = Sync(repo: a.repo, local: a.state.child("fresh"), state: a.state.child("other"),
+                             media: [a.state.child("Tracks")], check: {})
+            fresh.checkpoint = { if $0 == "swapped" { throw Failure("Stop") } }
+            XCTAssertThrowsError(try fresh.execute(["pull"]))
+            expectRecovery(fresh)
+            XCTAssertFalse(try fresh.local.exists())
+            XCTAssertFalse(try fresh.media[0].exists())
+            try b.execute(["pull"])
+            var restore = b
+            restore.checkpoint = fresh.checkpoint
+            XCTAssertThrowsError(try restore.execute(["restore", first.uuidString]))
+            expectRecovery(b)
+            try assertVersion(b, 2)
+        }
+    }
+
+    func testForeignLockAndUnpublishedComplete() throws {
+        try fixture { a, b in
+            var interrupted = a
+            interrupted.checkpoint = { if $0 == "beforeHead" { throw Failure("Stop") } }
+            XCTAssertThrowsError(try interrupted.execute(["push"]))
+            let lock = a.repo.child("publish.lock")
+            try lock.make()
+            let foreign = lock.child(UUID().uuidString)
+            try foreign.make()
+            expectRecovery(a)
+            XCTAssertTrue(try foreign.exists())
+            let head: UUID = try a.repo.child("HEAD.json").read()
+            let ids = try fm.contentsOfDirectory(atPath: a.repo.child("snapshots").path)
+            let orphan = try XCTUnwrap(ids.first { $0 != head.uuidString })
+            XCTAssertThrowsError(try b.execute(["restore", orphan]))
+            try assertVersion(b, 1)
+        }
+    }
+
+    func testLostMountDuringDownload() throws {
+        try fixture { a, b in
+            try a.execute(["push"])
+            var interrupted = b
+            let offline = a.repo.deletingLastPathComponent().child("unmounted")
+            interrupted.checkpoint = { if $0 == "downloaded" { try fm.moveItem(at: b.repo, to: offline) } }
+            XCTAssertThrowsError(try interrupted.execute(["pull"]))
+            try assertVersion(b, 1)
+            try fm.moveItem(at: offline, to: b.repo)
+            try b.execute(["pull"])
+            try assertVersion(b, 2)
+        }
+    }
+}
+
+extension SyncTests {
+    func testOwnLockSurvivesDisconnectUntilRecovery() throws {
+        try fixture { a, b in
+            var interrupted = a
+            let offline = a.repo.deletingLastPathComponent().child("unmounted")
+            interrupted.checkpoint = { if $0 == "afterHead" { try fm.moveItem(at: a.repo, to: offline) } }
+            XCTAssertThrowsError(try interrupted.execute(["push"]))
+            XCTAssertTrue(try offline.child("publish.lock").exists())
+            try fm.moveItem(at: offline, to: a.repo)
+            expectRecovery(a)
+            XCTAssertFalse(try a.repo.child("publish.lock").exists())
+            try b.execute(["pull"])
+            try assertVersion(b, 2)
+        }
+    }
+
+    func testSharedVolumeBudgetAndQuota() throws {
+        try fixture { a, _ in
+            var limited = a
+            // Either copy fits on its own. Both together exceed one filesystem's budget.
+            limited.capacity = { _ in 16 * 1024 * 1024 + 26000 }
+            XCTAssertThrowsError(try limited.execute(["push"])) {
+                XCTAssertEqual(($0 as? Failure)?.code, 5)
+            }
+            let old: UUID = try a.repo.child("HEAD.json").read()
+            var quota = a
+            quota.checkpoint = { if $0 == "uploaded" { throw NSError(domain: NSPOSIXErrorDomain, code: Int(EDQUOT)) } }
+            XCTAssertThrowsError(try quota.execute(["push"])) {
+                XCTAssertEqual(($0 as? Failure)?.code, 5)
+            }
+            XCTAssertEqual(try a.repo.child("HEAD.json").read() as UUID, old)
+            try assertVersion(a, 2)
+        }
+    }
+}

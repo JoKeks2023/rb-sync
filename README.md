@@ -92,7 +92,8 @@ The media folder set is fixed at first publication. Changing it needs a new repo
 | NAS offline | Keep the DJ apps closed. Reconnect the original share and retry. Never initialize a replacement over an unavailable share. |
 | Both Macs changed | Preserve both local copies. The first successful publish advances HEAD. The other Mac keeps its edits locally. There is no automatic database merge or remote conflict branch. |
 | Wrong version | Open **History**, choose **Restore…** and review the selection. This replaces all selected folders. Previous folders remain beside them as `RB-Backup-*`. Publish the restored version to make it current. |
-| Interrupted restore | Keep the DJ apps closed. Inspect every destination and adjacent backup before retrying. A crash between folder swaps can leave a mixed setup. See [recovery notes](ARCHITECTURE.md). |
+| Interrupted transfer | Keep both DJ apps closed. Reconnect the original volumes and choose **Status**. Recovery can roll back folder swaps. Check the result and retry separately. If recovery stops, keep every backup and the local state. [Recovery guide](ARCHITECTURE.md#recovery) |
+| Out of space | Free space on the affected Mac or share. Check the NAS quota. Leave RB-Backup folders and the local state intact. Run **Status** before retrying. |
 
 ## Project
 

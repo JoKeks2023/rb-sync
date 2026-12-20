@@ -10,9 +10,9 @@ Set RB_REPO in each terminal. These examples use a disposable library. Without o
 2. On Mac B, start with an absent or empty test directory and run `rb-sync pull`.
 3. Before opening rekordbox, run `rb-sync sync`. Wait for success. Close rekordbox and wait for writes to stop before running `rb-sync push`. Confirm success before switching Macs.
 
-`status` prints base and HEAD. `history` lists published IDs newest first. Sync publishes local changes when current and pulls when behind. A conflict requires manual review. Save both versions independently. `rb-sync restore <id>` explicitly replaces the local library, keeping the previous directory beside it as RB-Backup-*. Restoring an older snapshot prepares a local change. Push to publish it as a new revision.
+`status` runs pending recovery first and can move folders back. Otherwise it prints base and HEAD. `history` lists published IDs newest first. Sync publishes local changes when current and pulls when behind. A conflict requires manual review. Save both versions independently. `rb-sync restore <id>` explicitly replaces the local library, keeping the previous directory beside it as RB-Backup-*. Restoring an older snapshot prepares a local change. Push to publish it as a new revision.
 
-Exit codes are 0 for success, 1 for operational errors, 2 for usage, 3 for process checks and 4 for conflicts. On failure keep rekordbox closed, check the mount and permissions, inspect backups and retry when safe. Never initialize over an unavailable repository.
+Exit codes are 0 for success, 1 for operational errors, 2 for usage, 3 for process checks, 4 for conflicts, 5 for space or quota errors and 6 for recovery or uncertain publication. On failure keep rekordbox closed, check the mount and permissions, inspect backups and retry when safe. Never initialize over an unavailable repository.
 
 ## Media
 

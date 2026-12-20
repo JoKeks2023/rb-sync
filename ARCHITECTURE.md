@@ -11,3 +11,16 @@ Use trusted storage only. Snapshots and manifests contain private data in plaint
 ## Multiple roots
 
 Media entries use a media/folder namespace alongside the library in one manifest. The engine verifies all folders before installation, then swaps media first and the library last. A failed swap triggers reverse-order recovery if the process check still permits it. A crash or process launch can interrupt this sequence. Inspect each folder and adjacent backups before resuming.
+
+## Recovery
+
+1. Keep both DJ applications closed. Mount the original share and local volumes. Keep the same library paths, media folder order and RB Sync state directory.
+2. Select **Status** or run `rb-sync status`. A pending journal makes this a recovery operation. Sync, launch and automatic publication also check it first. Opening a DJ app directly bypasses this protection.
+3. On a recovered transfer the app stops and the CLI returns 6. Run Status again, review the base, HEAD and local folders, then retry the intended action separately. Recovery never starts a DJ app.
+4. If verification fails, preserve every active folder, adjacent RB-Backup folder and the complete local state directory, including pending.json. Check the mount and permissions. Never delete the journal to force a sync. If the contents changed, make independent copies before manual reconciliation.
+
+Before swapping folders the client writes and synchronizes a private local journal containing the repository ID, ordered paths, transaction ID and old and new manifests. The transaction ID and root index identify adjacent backups. A receipt in state.json distinguishes a committed installation from an interrupted one. Recovery verifies all pairs against the manifests before reversing uncommitted swaps in reverse order. Changed pairs block recovery. Committed installations keep the new files. After rollback, the staged copies may remain beside the restored originals.
+
+During publication the journal records the proposed snapshot. Recovery follows ancestry from HEAD and verifies the published tree before repairing local state. A COMPLETE marker alone cannot authorize restore. The client can release a lock with its own matching token. A crash during lock creation or removal can leave an empty lock. Do not remove an unknown lock based on age. Stop writers on every Mac, confirm the repository and HEAD, and inspect the lock before manually clearing an abandoned lock.
+
+Before transfer, the client groups space estimates by filesystem device, allowing for complete staged files, per-entry overhead, serialized metadata and a 16 MiB reserve per device. The old folders already occupy space and swaps retain them. Shared APFS pools, extended attributes, other writers and NAS quotas can invalidate estimates. A failed transfer can leave unpublished staging data. Never promote it manually. A hard power failure or filesystem that loses acknowledged writes may require independent backups.
