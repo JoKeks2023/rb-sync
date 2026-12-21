@@ -265,6 +265,95 @@ extension SyncTests {
         }
     }
 
+    func testAllocationRoundingAndOverflow() throws {
+        let volume = VolumeLayout(unit: 131072, exFAT: true)
+        var files = Tree()
+        for i in 0..<5000 {
+            files["/track-\(i)"] = Entry(mode: 420, size: 1, hash: "test")
+        }
+        XCTAssertEqual(try volume.cost(files), 5000 * (131072 + 4096))
+        files = ["/exact": Entry(mode: 420, size: 131072, hash: "a"),
+                 "/extra": Entry(mode: 420, size: 131073, hash: "b"),
+                 "/empty": Entry(mode: 420, size: 0, hash: "c"),
+                 "": Entry(mode: 493, size: 0, hash: nil)]
+        XCTAssertEqual(try volume.cost(files), 4 * (131072 + 4096))
+        files["/overflow"] = Entry(mode: 420, size: UInt64.max, hash: "d")
+        XCTAssertThrowsError(try volume.cost(files))
+        XCTAssertGreaterThan(try VolumeLayout.read(fm.temporaryDirectory).unit, 0)
+    }
+
+    func testExFATPreflightStopsBeforeWriting() throws {
+        try fixture { gig, _ in
+            var a = gig
+            let disk = ExternalSSD(volume: UUID(), path: [], repository: try a.repo.child("repository.json").read())
+            let old: UUID = try a.repo.child("HEAD.json").read()
+            a.layout = { _ in VolumeLayout(unit: 131072, exFAT: true) }
+            a.capacity = { _ in 16 * 1024 * 1024 + 128 * 1024 }
+            XCTAssertThrowsError(try disk.transfer(a, ["push"], folder: a.repo)) { error in
+                let message = (error as? Failure)?.message ?? ""
+                XCTAssertTrue(message.contains("External SSD · exFAT"), message)
+                XCTAssertTrue(message.contains("available"))
+                XCTAssertFalse(message.contains(gig.repo.path))
+            }
+            XCTAssertFalse(ExternalSSD.interrupted(a.state))
+            XCTAssertEqual(try a.repo.child("HEAD.json").read() as UUID, old)
+        }
+    }
+
+    func testSSDStateWriteAndRecoveryDiagnostic() throws {
+        try fixture { gig, studio in
+            try gig.execute(["push"])
+            var b = studio
+            b.checkpoint = { if $0 == "beforeState" {
+                throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError)
+            } }
+            XCTAssertThrowsError(try b.execute(["pull"])) { error in
+                let message = (error as? Failure)?.message ?? ""
+                for part in ["Saving local state", "Cocoa", "Status"] {
+                    XCTAssertTrue(message.contains(part), message)
+                }
+            }
+            expectRecovery(studio)
+            try assertVersion(studio, 1)
+        }
+    }
+
+    func testNestedQuotaAndLocalSpaceDiagnostics() throws {
+        try fixture { gig, studio in
+            let disk = ExternalSSD(volume: UUID(), path: [], repository: try gig.repo.child("repository.json").read())
+            let head = gig.repo.child("HEAD.json")
+            let old: UUID = try head.read()
+            var a = gig
+            a.checkpoint = { point in
+                if point == "ssdBlockWritten" {
+                    let quota = NSError(domain: NSPOSIXErrorDomain, code: Int(EDQUOT))
+                    throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError,
+                                  userInfo: [NSUnderlyingErrorKey: quota, NSFilePathErrorKey: gig.repo.path])
+                }
+            }
+            XCTAssertThrowsError(try disk.transfer(a, ["push"], folder: a.repo)) { error in
+                let message = (error as? Failure)?.message ?? ""
+                for part in ["External SSD", "file #1", "EDQUOT", "free at recheck"] {
+                    XCTAssertTrue(message.contains(part), message)
+                }
+                XCTAssertFalse(message.contains(gig.repo.path))
+            }
+            XCTAssertEqual(try head.read() as UUID, old)
+            try disk.transfer(gig, ["resumeSSD"], folder: gig.repo)
+            var b = studio
+            b.checkpoint = { if $0 == "ssdBlockWritten" { throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)) } }
+            XCTAssertThrowsError(try disk.transfer(b, ["pull"], folder: b.repo)) { error in
+                let message = (error as? Failure)?.message ?? ""
+                XCTAssertTrue(message.contains("Local staging"), message)
+                XCTAssertTrue(message.contains("ENOSPC"), message)
+                XCTAssertFalse(message.contains("External SSD"))
+            }
+            try assertVersion(studio, 1)
+            try disk.transfer(studio, ["resumeSSD"], folder: studio.repo)
+            try disk.transfer(studio, ["verify"], folder: studio.repo)
+        }
+    }
+
     func testSpacePreflightAndWriteFailure() throws {
         try fixture { a, b in
             let head = a.repo.child("HEAD.json")
@@ -368,7 +457,8 @@ extension SyncTests {
         try fixture { a, _ in
             var limited = a
             // Either copy fits on its own. Both together exceed one filesystem's budget.
-            limited.capacity = { _ in 16 * 1024 * 1024 + 26000 }
+            limited.layout = { _ in VolumeLayout(unit: 4096, exFAT: false) }
+            limited.capacity = { _ in 16 * 1024 * 1024 + 46000 }
             XCTAssertThrowsError(try limited.execute(["push"])) {
                 XCTAssertEqual(($0 as? Failure)?.code, 5)
             }

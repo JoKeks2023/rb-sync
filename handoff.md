@@ -1,11 +1,11 @@
 # RB Sync maintainer handoff
 
-Start here if taking over the local v1 work. The immediate task is to diagnose an interrupted first SSD sync safely. The product goal is the same usable DJ setup on a gig Mac and a studio Mac, including rekordbox, Traktor Pro 3 and 4 and shared media. Communicate with the owner in German.
+Start here if taking over the local v1 work. The immediate task is to validate the 0.2.3 storage changes and diagnose an interrupted first SSD sync safely. The product goal is the same usable DJ setup on a gig Mac and a studio Mac, including rekordbox, Traktor Pro 3 and 4 and shared media. Communicate with the owner in German.
 
 ## Find the right checkout first
 
 - The app lives on local branch `codex/v1-prep` in the linked worktree `.build/v1-prep` under the outer checkout. The outer checkout is a separate website branch with uncommitted changes. Leave it intact. Run `git worktree list`, then check `git status -sb` and `git log -5 --oneline` inside the app worktree. Do not clean the outer build directory. It contains the app worktree and private packages.
-- The latest tested app revision is `376771c`, version **0.2.2 (4)**. `2ff0f48` is the 0.2.1 installer revision. Use `git show 2ff0f48:Sources/Core/Sync.swift` for comparison without switching branches. A fresh clone of JoKeks2023/rb-sync may lack this local work.
+- The latest tested app is **0.2.3 (5)**. The resume feature landed in `376771c`, version 0.2.2 (4). `2ff0f48` is the 0.2.1 installer revision. Use `git show 2ff0f48:Sources/Core/Sync.swift` for comparison without switching branches. A fresh clone of JoKeks2023/rb-sync may lack this local work.
 - Local v1 preparation only. Do not push, merge, publish a release, replace an installation or distribute a development-signed build by default. Windows is deferred. Keep macOS 12 as the deployment target, with macOS 13.7.7 and 27 as priority systems.
 - Before **every** commit, push or merge follow [CONTRIBUTING](CONTRIBUTING.md). Check the diff, staged files, author and committer aliases, GitHub noreply addresses, binaries and history being shared. Run `git diff --cached --check` and `.githooks/check`. Keep personal paths, disk labels, hostnames, raw logs, credentials, signing identities and libraries out of Git.
 
@@ -16,9 +16,9 @@ The other Mac ran **0.2.1**, selected **Sync** with an exFAT SSD, saw a disk-ful
 - With no local base and no published HEAD, Sync takes the publish path if local data qualifies. HEAD empty describes the selected repository. It does not prove that the SSD is empty or that the source was lost. Confirm the selected repository and whether the user chose External SSD or a regular folder on that disk. Only External SSD skips a full local payload stage.
 - 0.2.1 has no Resume button or durable copy record. Its normal error path tries to remove an incomplete unpublished upload. Space seen afterwards may have been reclaimed. 0.2.2 cannot resume that earlier attempt. Keep the original data, repository, backups and state intact. Never empty the disk, manually promote a snapshot, delete a lock or use Restore as a diagnostic.
 - First ask for aggregate sizes and timing only. Avoid collecting paths or personal screenshots. Check whether a completed version was expected on this disk. If yes, resolve the repository identity before any new publish. Keep DJ apps closed. Status can perform recovery and is not a read-only diagnostic.
-- The preflight error gives required and available bytes. The generic runtime message combines ENOSPC, EDQUOT and Cocoa out-of-space errors. It cannot identify the failing volume. exFAT allocation rounding is a hypothesis. The current estimate adds 4 KiB per entry and a 16 MiB reserve per device. Also evaluate metadata, temporary writes and local staging. Separately test synthesized permissions and metadata copying on exFAT because local verification compares modes.
-- Next implement per-phase, privacy-safe diagnostics in `Sync.execute`, `requireSpace`, `storageCost` and the copy paths. Preserve underlying error domain/code, logical destination (local state, local staging, repository), operation, measured free space when available and recovery guidance. Do not print full paths. Compare estimates with allocation on a disposable volume before changing the estimator. Do not claim 0.2.2 fixes the space error.
-- Add synthetic regression tests for local versus SSD write failures, nested Cocoa errors, many small files, partial uploads, insufficient remaining capacity and unchanged HEAD. Confirm recovery after retry and verify both trees. Never trigger a real disk-full condition on a working volume.
+- In 0.2.1 and 0.2.2 the preflight error gives required and available bytes. The generic runtime message combines ENOSPC, EDQUOT and Cocoa out-of-space errors. It cannot identify the failing volume. exFAT allocation rounding is a hypothesis. The old estimate adds 4 KiB per entry and a 16 MiB reserve per device. Also evaluate metadata, temporary writes and local staging. Separately test synthesized permissions and metadata copying on exFAT because local verification compares modes.
+- The 0.2.3 (5) source adds VolumeLayout, phase-specific WriteContext diagnostics and tests in SyncTests.swift. The allocation unit is measured separately for each destination. A resumed copy credits allocated blocks. Review [space accounting](ARCHITECTURE.md#recovery) and check the test status below before handing out a build.
+- Compare estimates with actual disk usage on disposable exFAT and APFS volumes, including many small files, metadata and partial copies. Do not induce a disk-full condition on a working volume. Do not assume the 0.2.1 root cause is known.
 
 ## Build and verification constraints
 
@@ -26,9 +26,11 @@ Use **only Xcode MCP** for builds and tests. Reuse an existing connection and wo
 
 Use synthetic data in isolated temporary directories only. Never inspect, modify or disconnect production media, run a live sync, or launch real DJ apps against user libraries. For SMB testing use only the explicitly approved codex test folder and a unique subfolder. Hardware tests require disposable devices and coordination with the owner.
 
-Last run at the tested revision passed **48/48** XCTest cases via Xcode MCP. The resume tests simulate detachment, corrupted blocks, remount, interrupted pull, first publish, confirmed import and concurrent HEAD changes. They exercise the core directly. Hardware disconnects, GUI mount notifications, power loss and real exFAT behavior remain unverified.
+**0.2.3 build verified.** Xcode MCP built the shared scheme. New synthetic tests cover allocation rounding and overflow, exFAT preflight, local state recovery and nested quota versus local write failures.
 
-Private archive relative to this worktree: `../RB-Sync-Installer-0.2.2.zip`. SHA-256 `c91974631db930209d750679ea7f5c51ba0bc3eb2d98e54e4efd131c744ee0db`. Installer, app and three launchers verified for arm64 and x86_64, Apple Development signed, minimum macOS 12, no notarization. The committed project uses local ad hoc signing. Keep any distribution configuration outside committed changes.
+Last run at the tested revision passed **52/52** XCTest cases via Xcode MCP. The resume tests simulate detachment, corrupted blocks, remount, interrupted pull, first publish, confirmed import and concurrent HEAD changes. They exercise the core directly. Hardware disconnects, GUI mount notifications, power loss and real exFAT behavior remain unverified.
+
+Private archive relative to this worktree: `../RB-Sync-Installer-0.2.3.zip`. SHA-256 `3522bf98c0684917c58294303129f91f9467ebec88ec85aaa325eaeef2609601`. Installer, app and three launchers verified for arm64 and x86_64, Apple Development signed, minimum macOS 12, no notarization. The committed project uses local ad hoc signing. Keep any distribution configuration outside committed changes.
 
 ## Code map and remaining v1 work
 

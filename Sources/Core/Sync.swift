@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import CryptoKit
 import AppKit
 
@@ -187,31 +188,99 @@ private struct PendingTransfer: Codable {
     }
 }
 
-private func requireSpace(_ copies: [(URL, UInt64)], capacity: (URL) throws -> UInt64) throws {
+struct VolumeLayout {
+    let unit: UInt64
+    let exFAT: Bool
+
+    static func read(_ folder: URL) throws -> VolumeLayout {
+        var fs = statfs()
+        guard statfs(folder.path, &fs) == 0 else { throw Failure("Cannot inspect storage. Check the mount.") }
+        let name = withUnsafeBytes(of: &fs.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        // getattrlist packs a four-byte length followed by an unaligned off_t.
+        var request = attrlist()
+        request.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+        request.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_MINALLOCATION)
+        var bytes = [UInt8](repeating: 0, count: 12)
+        var minimum: Int64 = 0
+        bytes.withUnsafeMutableBytes { raw in
+            if getattrlist(folder.path, &request, raw.baseAddress!, raw.count, 0) == 0,
+               raw.loadUnaligned(as: UInt32.self) == 12 {
+                minimum = raw.loadUnaligned(fromByteOffset: 4, as: Int64.self)
+            }
+        }
+        let unit = minimum > 0 ? UInt64(minimum) : max(4096, UInt64(fs.f_bsize))
+        return VolumeLayout(unit: unit, exFAT: name.lowercased() == "exfat")
+    }
+
+    func cost(_ files: Tree) throws -> UInt64 {
+        guard unit > 0 else { throw Failure("Invalid allocation size") }
+        var total: UInt64 = 0
+        for entry in files.values {
+            let size = entry.size
+            let remainder = size % unit
+            let padding = entry.hash == nil ? unit : (remainder == 0 ? 0 : unit - remainder)
+            let (rounded, overflow) = size.addingReportingOverflow(padding)
+            // Retain a metadata allowance for small entries and non-payload files.
+            let (next, sumOverflow) = total.addingReportingOverflow(rounded)
+            guard !overflow, !sumOverflow, next <= UInt64.max - 4096 else { throw Failure("Invalid snapshot size") }
+            total = next + 4096
+        }
+        return total
+    }
+}
+
+private func amount(_ bytes: UInt64) -> String {
+    ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+}
+
+private final class WriteContext {
+    var phase = "Preparing local state"
+    var volume: URL
+    var file = 0
+    init(_ state: URL) { volume = state }
+
+    func begin(_ name: String, _ folder: URL) {
+        phase = name
+        volume = folder
+        file = 0
+    }
+
+    func failure(_ error: Error, capacity: (URL) throws -> UInt64, recovery: Bool) -> Failure? {
+        var cause: NSError? = error as NSError
+        var issue: String?
+        for _ in 0..<12 {
+            guard let e = cause else { break }
+            if e.domain == NSPOSIXErrorDomain {
+                if e.code == ENOSPC { issue = "No space left (POSIX ENOSPC \(e.code))" }
+                if e.code == EDQUOT { issue = "Quota exceeded (POSIX EDQUOT \(e.code))" }
+                if issue != nil { break }
+            } else if e.domain == NSCocoaErrorDomain && e.code == NSFileWriteOutOfSpaceError {
+                issue = "Out of space (Cocoa \(e.code))"
+            }
+            cause = e.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        guard let issue = issue else { return nil }
+        let position = file > 0 ? " · file #\(file)" : ""
+        let available = (try? capacity(volume)).map { amount($0) + " free at recheck" } ?? "Free space unavailable"
+        let action = recovery ? "Keep DJ apps closed and run Status for recovery." : "Check free space and quotas before retrying."
+        return Failure("\(phase)\(position) · \(issue). \(available). \(action)", 5)
+    }
+}
+
+private func requireSpace(_ copies: [(URL, UInt64, String)], capacity: (URL) throws -> UInt64,
+                          report: (String) -> Void) throws {
     var totals: [dev_t: UInt64] = [:]
-    for (folder, bytes) in copies {
+    for (folder, bytes, role) in copies {
         var info = stat()
         guard stat(folder.path, &info) == 0 else { throw Failure("Storage unavailable. Check mounted volumes.") }
         let (required, overflow) = (totals[info.st_dev] ?? 16 * 1024 * 1024).addingReportingOverflow(bytes)
         let free = try capacity(folder)
         guard !overflow, required <= free else {
-            func amount(_ bytes: UInt64) -> String {
-                ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
-            }
-            throw Failure("Insufficient space at \(folder.lastPathComponent). Need \(amount(required)) including staging and reserve, \(amount(free)) available. Free space and retry.", 5)
+            throw Failure("Insufficient space · \(role). Need \(amount(required)) including staging and reserve, \(amount(free)) available. Free space and retry.", 5)
         }
         totals[info.st_dev] = required
+        report("\(role) · estimated \(amount(required)) including reserve · \(amount(free)) free")
     }
-}
-
-private func storageCost(_ files: Tree) throws -> UInt64 {
-    var total: UInt64 = 0
-    for entry in files.values {
-        let (next, overflow) = total.addingReportingOverflow(entry.size)
-        guard !overflow, next <= UInt64.max - 4096 else { throw Failure("Invalid snapshot size") }
-        total = next + 4096
-    }
-    return total
 }
 
 private func flushFile(_ url: URL) throws {
@@ -225,6 +294,7 @@ public struct Sync {
     var cloud: SnapshotTransport?
     var directSSD = false
     var ssdVolume: UUID?
+    var layout: (URL) throws -> VolumeLayout = VolumeLayout.read
     var capacity: (URL) throws -> UInt64 = { folder in
         let stats = try fm.attributesOfFileSystem(forPath: folder.path)
         guard let free = stats[.systemFreeSize] as? NSNumber else { throw Failure("Cannot check available storage") }
@@ -320,16 +390,13 @@ public struct Sync {
     }
 
     public func execute(_ args: [String]) throws {
+        let context = WriteContext(state)
         do {
-            try transfer(args)
+            try transfer(args, context: context)
         } catch {
-            var cause: NSError? = error as NSError
-            while let e = cause {
-                if (e.domain == NSPOSIXErrorDomain && (e.code == ENOSPC || e.code == EDQUOT)) ||
-                    (e.domain == NSCocoaErrorDomain && e.code == NSFileWriteOutOfSpaceError) {
-                    throw Failure("Disk full or quota exceeded. Free space, keep DJ apps closed and use Status to check recovery.", 5)
-                }
-                cause = e.userInfo[NSUnderlyingErrorKey] as? NSError
+            if let problem = context.failure(error, capacity: capacity,
+                    recovery: (try? state.child("pending.json").exists()) == true) {
+                throw problem
             }
             if (try? state.child("pending.json").exists()) == true, !(error is Failure) {
                 throw Failure("Transfer interrupted. Keep DJ apps closed, reconnect the share and run Status. " + error.localizedDescription, 6)
@@ -347,7 +414,7 @@ public struct Sync {
         try repo.child("repository.json").save(identifier)
     }
 
-    private func transfer(_ requested: [String]) throws {
+    private func transfer(_ requested: [String], context: WriteContext) throws {
         var args = requested
         let names = media.map { $0.lastPathComponent }.sorted()
         guard Set(names.map { $0.lowercased() }).count == names.count else { throw Failure("Use unique media folder names") }
@@ -367,10 +434,13 @@ public struct Sync {
             throw Failure("Choose separate, non-overlapping directories")
         }
         guard try repo.exists() else { throw Failure("Repository unavailable. Local library may be stale.") }
-        let network = try translatesPermissions(repo)
+        let destinationLayout = try layout(repo)
+        let syntheticModes = try translatesPermissions(repo) || destinationLayout.exFAT
+        let target = directSSD ? "External SSD" : "Repository"
+        let targetInfo = target + (destinationLayout.exFAT ? " · exFAT" : "") + " · allocation \(destinationLayout.unit) bytes"
         let config = repo.child("repository.json"), head = repo.child("HEAD.json")
         let repository: UUID = args == ["init"] ? UUID() : try config.read()
-        // A share may synthesize every file mode. Only the transport tree can
+        // A share or exFAT volume may synthesize every file mode. Only the transport tree can
         // differ in permissions. Staging and active trees still match exactly.
         let cacheFile = state.child("quick-v1.json")
         let meter = progress.map { TransferMeter(sink: $0) }
@@ -405,7 +475,7 @@ public struct Sync {
         }
         func verifiedRemote(_ paths: [URL], _ expected: Tree) throws -> Bool {
             guard let actual = try combined(paths), actual.count == expected.count else { return false }
-            if !network { return actual == expected }
+            if !syntheticModes { return actual == expected }
             return actual.allSatisfy { name, entry in
                 guard let original = expected[name] else { return false }
                 return entry.hash == original.hash && entry.size == original.size
@@ -429,6 +499,7 @@ public struct Sync {
         }
         let snapshots = repo.child("snapshots")
         if args == ["init"] {
+            context.begin("Initializing repository", repo)
             try Self.initializeRepository(repo, identifier: repository)
             report("Repository initialized")
             return
@@ -498,7 +569,10 @@ public struct Sync {
         }
         try fm.createDirectory(at: state, withIntermediateDirectories: true)
         let lock = open(state.child("lock").path, O_CREAT | O_RDWR, 0o600)
-        guard lock >= 0 else { throw Failure("Cannot open local lock") }
+        guard lock >= 0 else {
+            if errno == ENOSPC || errno == EDQUOT { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            throw Failure("Cannot open local lock")
+        }
         defer { close(lock) }
         guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw Failure("Another sync is active") }
         let file = state.child("state.json")
@@ -518,11 +592,13 @@ public struct Sync {
             return result
         }
         func writeJournal(_ transfer: PendingTransfer) throws {
+            context.begin("Writing local recovery journal", state)
             try journal.save(transfer)
             try flushFile(journal)
             if ssdVolume != nil { try fm.removeItem(at: record) }
         }
         func commit(_ transfer: PendingTransfer) throws {
+            context.begin("Saving local state", state)
             device.receipt = transfer.token
             try file.save(device)
             try flushFile(file)
@@ -595,6 +671,7 @@ public struct Sync {
         let confirmations = repo.child("devices")
         func confirm(_ snapshot: Snapshot, matches: Bool, audit: Bool? = nil) throws {
             if !(try file.exists()) { try file.save(device) }
+            context.begin(target + " · saving verification", repo)
             try fm.createDirectory(at: confirmations, withIntermediateDirectories: true)
             let url = confirmations.child(device.device.uuidString + ".json")
             let previous: Confirmation? = try? url.read()
@@ -669,7 +746,10 @@ public struct Sync {
         } else if args == ["resumeSSD"] || args == ["forgetSSD"] {
             throw Failure("No interrupted SSD transfer.")
         }
-        if ssdVolume != nil { copier = SSDCopy(resume: paused != nil) }
+        if ssdVolume != nil {
+            copier = SSDCopy(resume: paused != nil)
+            copier?.nextFile = { context.file += 1 }
+        }
         if args == ["launch"] && current == nil { throw Failure("Publish the first snapshot before launching.") }
         if args == ["automatic"] && device.base == nil { throw Failure("Sync manually before enabling automatic publication.") }
         if let snapshot = published, device.base == current, device.files != snapshot.files {
@@ -700,6 +780,7 @@ public struct Sync {
             if let paused = paused {
                 guard paused == job else { throw Failure("SSD transfer no longer matches the original files.") }
             } else {
+                context.begin("Saving local resume record", state)
                 try record.save(job)
                 try flushFile(record)
             }
@@ -776,18 +857,22 @@ public struct Sync {
                                     files: files, origins: links.isEmpty ? nil : links, digest: fingerprint(files))
             try checkOrigins(snapshot)
             let delta = files.filter { links[$0.key] == nil }
-            let fullCost = try storageCost(delta)
+            let fullCost = try destinationLayout.cost(delta)
             let cost = try copier?.remaining(fullCost, at: dir) ?? fullCost
             let metadataBytes = UInt64(try JSONEncoder().encode(snapshot).count)
             // A dedicated SSD already has a private, unpublished staging directory.
             // Avoid reserving another copy of the collection on the source Mac.
-            try requireSpace([(state, directSSD ? 0 : cost), (state, metadataBytes * 3), (snapshots, cost),
-                              (snapshots, metadataBytes)], capacity: capacity)
+            let localCost = try directSSD ? 0 : layout(state).cost(delta)
+            try requireSpace([(state, localCost, "Local staging"), (state, metadataBytes * 3, "Local state"),
+                              (snapshots, cost, targetInfo), (snapshots, metadataBytes, targetInfo)],
+                             capacity: capacity, report: report)
+            context.begin("Preparing local staging", state)
             let stage = state.child(UUID().uuidString)
             try check()
-            try stage.make()
-            defer { try? fm.removeItem(at: stage) }
+            if !directSSD { try stage.make() }
+            defer { if !directSSD { try? fm.removeItem(at: stage) } }
             try startCopy(["push"], snapshot, token)
+            context.begin(target + " · preparing upload", repo)
             try prepareDirectory(dir)
             var publishing = false
             defer {
@@ -798,10 +883,11 @@ public struct Sync {
             }
             if links.isEmpty {
                 if !media.isEmpty {
-                    try stage.child("media").make()
+                    if !directSSD { try stage.child("media").make() }
                     try prepareDirectory(dir.child("media"))
                 }
                 if !directSSD {
+                    context.begin("Local staging · copying files", state)
                     meter?.begin("Staging local files", tree: files)
                     for root in roots {
                         try check()
@@ -811,6 +897,7 @@ public struct Sync {
                     meter?.begin("Verifying staged checksums", tree: files)
                     guard try combined(roots.map { stored(stage, $0) }) == files else { throw Failure("Local copy changed") }
                 }
+                context.begin(target + " · copying files", repo)
                 meter?.begin(directSSD ? "Copying to SSD" : "Copying to repository", tree: files)
                 for root in roots {
                     try check()
@@ -824,6 +911,7 @@ public struct Sync {
                 let changedFiles = delta.filter { $0.value.hash != nil }
                 report("Uploading \(changedFiles.count) files · reusing \(links.count)")
                 if !directSSD { meter?.begin("Staging and checking changes", tree: changedFiles) }
+                context.begin("Local staging · copying changes", state)
                 for (path, entry) in changedFiles where !directSSD {
                     let staged = try payloadPath(path, in: stage)
                     try fm.createDirectory(at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -831,6 +919,7 @@ public struct Sync {
                     guard try scan(staged)[""] == entry else { throw Failure("Staging verification failed") }
                 }
                 try check()
+                context.begin(target + " · copying changes", repo)
                 meter?.begin("Copying and checking changed files", tree: changedFiles)
                 for (path, entry) in changedFiles {
                     let remote = try payloadPath(path, in: dir)
@@ -845,6 +934,7 @@ public struct Sync {
             }
             meter?.begin("Writing snapshot metadata")
             let metadata = dir.child("manifest.json")
+            context.begin(target + " · writing manifest", repo)
             try metadata.save(snapshot)
             let saved: Snapshot = try metadata.read()
             guard saved == snapshot else { throw Failure("Manifest verification failed") }
@@ -858,6 +948,7 @@ public struct Sync {
             try cloud?.prepare(snapshot, directory: dir)
             try writeJournal(pending)
             do {
+                context.begin(target + " · locking publication", repo)
                 try mutex.make()
             } catch {
                 try fm.removeItem(at: journal)
@@ -868,16 +959,18 @@ public struct Sync {
                 try mutex.child(pending.token.uuidString).make()
                 try check()
                 guard try head.read() as UUID? == current, try config.read() as UUID == repository else { throw conflict }
+                context.begin(target + " · finalizing snapshot", repo)
                 try checkpoint("beforeComplete")
                 if copier != nil {
                     let final = folder(id)
                     guard renamex_np(dir.path, final.path, UInt32(RENAME_EXCL)) == 0 else {
-                        throw Failure("Cannot finalize SSD snapshot. Run Status.")
+                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
                     }
                     dir = final
                 }
                 publishing = true
                 try dir.child("COMPLETE").save(id)
+                context.begin(target + " · publishing HEAD", repo)
                 try checkpoint("beforeHead")
                 try check()
                 guard try config.read() as UUID == repository, try mutex.child(pending.token.uuidString).exists(),
@@ -924,7 +1017,7 @@ public struct Sync {
         var unchanged = Set<Int>()
         var downloaded = 0, reused = 0
         var storage = [(state, UInt64(try JSONEncoder().encode(pending).count) +
-                               UInt64(try JSONEncoder().encode(published?.files).count))]
+                               UInt64(try JSONEncoder().encode(published?.files).count), "Local state")]
         for (i, root) in roots.enumerated() {
             guard let entries = part(snapshot.files, root) else { throw Failure("Missing snapshot root") }
             if !restore && entries == part(original, root) {
@@ -932,10 +1025,11 @@ public struct Sync {
                 reused += entries.values.filter { $0.hash != nil }.count
                 continue
             }
-            let cost = try storageCost(entries)
-            storage.append((root.deletingLastPathComponent(), try copier?.remaining(cost, at: stages[i]) ?? cost))
+            let parent = root.deletingLastPathComponent()
+            let cost = try layout(parent).cost(entries)
+            storage.append((parent, try copier?.remaining(cost, at: stages[i]) ?? cost, "Local staging · folder #\(i + 1)"))
         }
-        try requireSpace(storage, capacity: capacity)
+        try requireSpace(storage, capacity: capacity, report: report)
         try startCopy(restore ? ["restore", id.uuidString] : ["pull"], snapshot, pending.token)
         var journalStarted = false
         defer {
@@ -956,16 +1050,18 @@ public struct Sync {
         if cloud == nil && snapshot.origins == nil && (restore || original == nil || original?.values.contains(where: { $0.hash != nil }) == false) {
             let sources = roots.map { stored(folder(id), $0) }
             for i in installs {
+                context.begin("Local staging · copying folder #\(i + 1)", roots[i].deletingLastPathComponent())
                 try check()
                 report("Downloading " + roots[i].lastPathComponent)
                 try copy(sources[i], to: stages[i])
-                if network { try restoreModes(stages[i], key(roots[i]), snapshot.files) }
+                if syntheticModes { try restoreModes(stages[i], key(roots[i]), snapshot.files) }
                 try checkpoint("downloaded")
             }
             downloaded = snapshot.files.values.filter { $0.hash != nil }.count
         } else {
             let index = fileIndex(original ?? [:])
             for i in installs {
+                context.begin("Local staging · copying folder #\(i + 1)", roots[i].deletingLastPathComponent())
                 try check()
                 guard let entries = part(snapshot.files, roots[i]), entries[""]?.hash == nil else {
                     throw Failure("Invalid root in manifest")
@@ -1009,6 +1105,7 @@ public struct Sync {
         meter?.begin("Installing folders and retaining backups")
         journalStarted = true
         for i in installs {
+            context.begin("Installing local folder #\(i + 1)", roots[i].deletingLastPathComponent())
             let exists = original?[key(roots[i])] != nil
             try check()
             guard renamex_np(stages[i].path, roots[i].path, UInt32(exists ? RENAME_SWAP : RENAME_EXCL)) == 0 else {
@@ -1025,6 +1122,7 @@ public struct Sync {
         guard try combined(roots) == snapshot.files else { throw Failure("Installation verification failed", 6) }
         device.base = current
         device.files = published?.files
+        context.begin("Saving local state", state)
         try checkpoint("beforeState")
         try commit(pending)
         try checkpoint("afterState")

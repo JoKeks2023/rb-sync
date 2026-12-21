@@ -119,6 +119,7 @@ struct SSDJob: Codable, Equatable {
 final class SSDCopy {
     private let size = 1024 * 1024
     private let input, prior: UnsafeMutableRawPointer
+    var nextFile: () -> Void = {}
     let resume: Bool
     init(resume: Bool) {
         self.resume = resume
@@ -147,7 +148,7 @@ final class SSDCopy {
             }
             return left
         }
-        let allocated = min(UInt64(info.st_size), UInt64(info.st_blocks) * 512)
+        let allocated = UInt64(info.st_blocks) * 512
         return cost - min(cost, allocated)
     }
 
@@ -167,6 +168,7 @@ final class SSDCopy {
             return
         }
         guard info.st_mode & S_IFMT == S_IFREG else { throw Failure("Unsupported SSD source.") }
+        nextFile()
         let src = open(source.path, O_RDONLY | O_NOFOLLOW)
         guard src >= 0 else { throw error() }
         defer { close(src) }

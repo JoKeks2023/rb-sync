@@ -60,6 +60,12 @@ Use **Resume** to retry manually. If the folders or version changed, review both
 
 RB Sync matches the disk by volume UUID, relative path and repository ID. **Previous storage** returns to the previous target. SSD and NAS have independent histories and sync state, while both use the same local DJ folders. Changes imported from one target will appear as local edits to the other. The SSD mode has automated tests using simulated disks. Physical ejection and reconnect still need hardware testing.
 
+### If space runs out
+
+For a first publish, check free space on the Mac and the destination before starting. On exFAT, many small analysis files may consume more space than their combined logical sizes. From 0.2.3 the estimate accounts for the destination allocation unit. **External SSD** skips a full local staging copy. Selecting the same disk as a regular folder can require an additional local copy.
+
+A preflight failure reports required and available space. If a write fails later, note the operation and error code. ENOSPC means the filesystem reported insufficient space. EDQUOT indicates a quota limit. A free-space reading after cleanup can be higher than at the instant of failure. Keep the SSD folder and backups intact. Follow **Status** for recovery or use **Resume** after addressing the issue. Transfers started before 0.2.2 cannot resume.
+
 ## rclone · Beta
 
 Choose **Folder / SMB → rclone…** in RB Sync. The setup assistant can create a private connection or use an [existing rclone remote](https://rclone.org/docs/). No mount or FUSE is required.
