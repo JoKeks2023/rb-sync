@@ -42,9 +42,10 @@ final class TransferMeter {
         emit(force: true)
     }
 
-    func inventory(_ roots: [URL]) throws {
+    func inventory(_ roots: [URL], control: TransferControl? = nil) throws {
         begin("Counting local files")
         func walk(_ url: URL) throws {
+            try control?.poll()
             var info = stat()
             guard lstat(url.path, &info) == 0 else { throw Failure("Cannot inspect a local entry.") }
             switch info.st_mode & S_IFMT {
@@ -128,5 +129,33 @@ final class TransferMeter {
         let flags = copyfile_flags_t(COPYFILE_ALL | COPYFILE_EXCL | COPYFILE_RECURSIVE | COPYFILE_NOFOLLOW)
         let result = withExtendedLifetime(self) { copyfile(source.path, destination.path, state, flags) }
         if result != 0 { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+    }
+}
+
+// A small, fixed vocabulary keeps paths, identifiers and raw system messages out of diagnostics.
+public enum TransferDiagnostics {
+    public static func event(command: String, phase: String?, error: Error?, at date: Date = Date()) -> String {
+        let actions = ["push", "pull", "sync", "automatic", "status", "verify", "restore",
+                       "launch", "onMount", "resumeSSD", "forgetSSD", "history"]
+        let action = actions.contains(command) ? command : "operation"
+        let step = ["Counting", "Calculating", "Checking", "Comparing", "Copying", "Verifying",
+                    "Rechecking", "Writing", "Finalizing", "Installing", "Preparing", "Staging"]
+            .first { phase?.hasPrefix($0) == true } ?? "setup"
+        var result = "OK"
+        if let failure = error as? Failure {
+            result = "RB-" + String(failure.code)
+            if failure.code == 5 {
+                for tag in ["ENOSPC", "EDQUOT", "Cocoa", "reserve", "Insufficient space",
+                            "External SSD", "Local staging", "local state", "Repository"] where failure.message.contains(tag) {
+                    result += " " + tag
+                }
+            }
+        } else if let error = error {
+            let e = error as NSError
+            if e.domain == NSPOSIXErrorDomain { result = "POSIX-" + String(e.code) }
+            else if e.domain == NSCocoaErrorDomain { result = "Cocoa-" + String(e.code) }
+            else { result = "error" }
+        }
+        return [ISO8601DateFormatter().string(from: date), action, step, result].joined(separator: "  ")
     }
 }

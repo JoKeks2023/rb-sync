@@ -60,6 +60,14 @@ Use **Resume** to retry manually. If the folders or version changed, review both
 
 RB Sync matches the disk by volume UUID, relative path and repository ID. **Previous storage** returns to the previous target. SSD and NAS have independent histories and sync state, while both use the same local DJ folders. Changes imported from one target will appear as local edits to the other. The SSD mode has automated tests using simulated disks. Physical ejection and reconnect still need hardware testing.
 
+### Transfer controls in 0.2.4
+
+- **Pause** holds the running SSD job at a safe checkpoint. Keep the disk attached and choose **Continue** to proceed. **Stop** ends the job at a checkpoint and retains staged data for manual **Resume**. If you stop before staging begins, start the action again. Final publication, recovery and folder swaps cannot be cancelled.
+- RB Sync requests protection against idle system sleep while syncing. Closing the lid, forced sleep, device removal and power loss can still interrupt a transfer. After 90 seconds without progress the app warns you. A blocked system call may take time to return.
+- **Status** reports other SSD partial uploads and known local staging folders from forgotten downloads. Another Mac may still need them. There is no automatic deletion.
+- Under the storage menu, **Local diagnostics…** shows up to 64 events with UTC timestamps, operation and phase categories and error codes. **Clear log** removes them. No raw error messages, paths, filenames or device identifiers are logged.
+- Before publishing to exFAT, RB Sync checks for incompatible names and case collisions. While copying, it rechecks the drive identity and remaining space. Keep an independent backup and use a disposable setup for first tests.
+
 ### If space runs out
 
 For a first publish, check free space on the Mac and the destination before starting. On exFAT, many small analysis files may consume more space than their combined logical sizes. From 0.2.3 the estimate accounts for the destination allocation unit. **External SSD** skips a full local staging copy. Selecting the same disk as a regular folder can require an additional local copy.

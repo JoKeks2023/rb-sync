@@ -72,7 +72,13 @@ public struct ExternalSSD: Codable, StorageProvider {
 
     public func execute(_ engine: Sync, _ arguments: [String]) throws {
         let location = try location()
-        try transfer(engine, arguments, folder: location.folder)
+        var guarded = engine
+        guarded.volumeCheck = {
+            guard Self.identifier(URL(fileURLWithPath: location.folder.path)) == volume else {
+                throw Failure("SSD changed or disconnected. Reconnect the original disk.", 8)
+            }
+        }
+        try transfer(guarded, arguments, folder: location.folder)
     }
 
     func transfer(_ engine: Sync, _ arguments: [String], folder: URL) throws {
@@ -83,7 +89,16 @@ public struct ExternalSSD: Codable, StorageProvider {
         sync.repo = folder
         sync.directSSD = true
         sync.ssdVolume = volume
+        let checkVolume = engine.volumeCheck
+        sync.volumeCheck = {
+            try checkVolume()
+            let config = folder.child("repository.json")
+            guard try config.exists(), try config.read() as UUID == repository else {
+                throw Failure("SSD repository changed. Reconnect the original disk.", 8)
+            }
+        }
         if arguments == ["onMount"], Self.interrupted(engine.state) {
+            guard !Self.manuallyStopped(engine.state) else { throw Failure("Transfer stopped. Use Resume.") }
             return try sync.execute(["resumeSSD"])
         }
         if arguments == ["onMount"] {
@@ -119,6 +134,7 @@ struct SSDJob: Codable, Equatable {
 final class SSDCopy {
     private let size = 1024 * 1024
     private let input, prior: UnsafeMutableRawPointer
+    var monitor: (Int) throws -> Void = { _ in }
     var nextFile: () -> Void = {}
     let resume: Bool
     init(resume: Bool) {
@@ -144,6 +160,7 @@ final class SSDCopy {
         if info.st_mode & S_IFMT == S_IFDIR {
             var left = cost
             for name in try fm.contentsOfDirectory(atPath: url.path) {
+                try monitor(0)
                 left = try remaining(left, at: url.child(name))
             }
             return left
@@ -155,6 +172,7 @@ final class SSDCopy {
     private func error() -> NSError { NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
 
     func copy(_ source: URL, to target: URL, meter: TransferMeter?, checkpoint: (String) throws -> Void) throws {
+        try monitor(0)
         var info = stat()
         guard lstat(source.path, &info) == 0 else { throw error() }
         if info.st_mode & S_IFMT == S_IFDIR {
@@ -184,6 +202,7 @@ final class SSDCopy {
         }
         var offset: off_t = 0
         while offset < info.st_size {
+            try monitor(size)
             let count = min(size, Int(info.st_size - offset))
             func transferBytes(_ fd: Int32, _ buffer: UnsafeMutableRawPointer, write: Bool = false) throws {
                 var done = 0
@@ -210,5 +229,75 @@ final class SSDCopy {
         }
         guard fcopyfile(src, dst, nil, copyfile_flags_t(COPYFILE_METADATA)) == 0 else { throw error() }
         meter?.file()
+    }
+}
+
+// A stop is cooperative. Never interrupt the journal, directory swaps or recovery.
+public final class TransferControl {
+    private let gate = NSCondition()
+    private var paused = false, stopped = false, sealed = false
+    public init() {}
+
+    public var canInterrupt: Bool {
+        gate.lock()
+        defer { gate.unlock() }
+        return !sealed && !stopped
+    }
+
+    @discardableResult public func request(pause: Bool, stop: Bool = false) -> Bool {
+        gate.lock()
+        defer { gate.unlock() }
+        guard !sealed, !stopped else { return false }
+        paused = pause
+        stopped = stop
+        gate.broadcast()
+        return true
+    }
+
+    func poll(final: Bool = false) throws {
+        gate.lock()
+        defer { gate.unlock() }
+        while paused && !stopped { gate.wait() }
+        if stopped { throw Failure("Stopped safely. Use Resume if a copy is pending.", 9) }
+        if final { sealed = true }
+    }
+}
+
+extension ExternalSSD {
+    public static func manuallyStopped(_ state: URL) -> Bool {
+        let marker = state.child("ssd-stop.json")
+        guard fm.fileExists(atPath: marker.path) else { return false }
+        guard let token: UUID = try? marker.read(),
+              let job: SSDJob = try? state.child("ssd-transfer.json").read() else { return true }
+        return token == job.token
+    }
+
+    static func validateNames(_ files: Tree) throws {
+        let invalid = CharacterSet(charactersIn: "\"*/:<>?\\|").union(.controlCharacters)
+        var seen = Set<String>()
+        for key in files.keys {
+            let name = key.split(separator: "/").last.map(String.init) ?? ""
+            if !name.isEmpty {
+                guard name.utf16.count <= 255, !name.hasSuffix(" "), !name.hasSuffix("."),
+                      name.rangeOfCharacter(from: invalid) == nil else {
+                    throw Failure("Incompatible exFAT name: " + name + ". Check the source or use APFS.")
+                }
+            }
+            guard seen.insert(key.precomposedStringWithCanonicalMapping.uppercased()).inserted else {
+                throw Failure("Two paths would collide on exFAT. Check spelling and case or use a case-sensitive destination.")
+            }
+        }
+    }
+
+    // Staging from a different Mac may still be active. Report only, never delete.
+    static func otherPartials(_ folder: URL, excluding active: UUID?) throws -> Int {
+        let prefix = ".RB-Partial-"
+        var count = 0
+        for name in try fm.contentsOfDirectory(atPath: folder.path) where name.hasPrefix(prefix) {
+            guard let id = UUID(uuidString: String(name.dropFirst(prefix.count))), id != active else { continue }
+            var info = stat()
+            if lstat(folder.child(name).path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR { count += 1 }
+        }
+        return count
     }
 }

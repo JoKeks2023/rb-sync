@@ -28,7 +28,11 @@ From 0.2.2, External SSD mode saves a per-device `ssd-transfer.json` in the loca
 
 When the original disk returns or the app starts with it connected, the desktop app queues an interrupted copy independently of Sync on connect. It waits for the local DJ apps to close. A changed baseline, HEAD, path list or local tree blocks reuse. Existing blocks are read and compared with the source in 1 MiB chunks. Missing, truncated or damaged blocks are written again. Final checksum checks still run. A resume saves writes but can require substantial reads.
 
-Once the commit journal has been written and synced, the copy record is removed. Recovery then follows the journal procedure below. **Forget…** discards a copy request only and can leave partial files occupying space. Version 0.2.1 did not create these records and its failed copies cannot be resumed by updating.
+For installations, once the commit journal has been synced the copy record is removed. For SSD publication in 0.2.4, the record survives lock contention and is cleared after the local commit. During recovery, a published snapshot is verified before repairing local state. If HEAD and the baseline are unchanged, the matching unpublished snapshot can be moved back to partial staging using an exclusive rename. Review Status and resume separately after journal recovery.
+
+Manual stop records the job token locally to suppress automatic restart. A paused process waits for Continue or Stop at a cooperative checkpoint. A sealed transaction cannot be interrupted by these controls. While copying, the engine checks the device number on entries, revalidates volume and repository identities periodically and at publication boundaries, and checks for a 16 MiB reserve on the write destination. These probes cannot prevent a cable pull between checks. Only unexpected exFAT companion entries with a matching manifest sibling and AppleDouble header are ignored during full remote verification. Downloads from exFAT use the manifest to select files. Explicitly tracked entries remain checksum-verified.
+
+Status counts other partial upload directories without deciding whether they are abandoned. Up to 128 forgotten local download tokens are matched against adjacent staging paths for the configured folders. Regular backups are never classified by prefix alone. **Forget…** discards a copy request only and can leave partial files occupying space. Version 0.2.1 did not create these records and its failed copies cannot be resumed by updating.
 
 ## Recovery
 

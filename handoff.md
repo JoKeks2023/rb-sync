@@ -1,11 +1,11 @@
 # RB Sync maintainer handoff
 
-Start here if taking over the local v1 work. The immediate task is to validate the 0.2.3 storage changes and diagnose an interrupted first SSD sync safely. The product goal is the same usable DJ setup on a gig Mac and a studio Mac, including rekordbox, Traktor Pro 3 and 4 and shared media. Communicate with the owner in German.
+Start here if taking over the local v1 work. The immediate task is to validate the 0.2.4 storage changes on disposable hardware and diagnose an interrupted first SSD sync safely. The product goal is the same usable DJ setup on a gig Mac and a studio Mac, including rekordbox, Traktor Pro 3 and 4 and shared media. Communicate with the owner in German.
 
 ## Find the right checkout first
 
 - The app lives on local branch `codex/v1-prep` in the linked worktree `.build/v1-prep` under the outer checkout. The outer checkout is a separate website branch with uncommitted changes. Leave it intact. Run `git worktree list`, then check `git status -sb` and `git log -5 --oneline` inside the app worktree. Do not clean the outer build directory. It contains the app worktree and private packages.
-- The latest tested app is **0.2.3 (5)**. The resume feature landed in `376771c`, version 0.2.2 (4). `2ff0f48` is the 0.2.1 installer revision. Use `git show 2ff0f48:Sources/Core/Sync.swift` for comparison without switching branches. A fresh clone of JoKeks2023/rb-sync may lack this local work.
+- The latest tested app is **0.2.4 (6)**. The resume feature landed in `376771c`, version 0.2.2 (4). `2ff0f48` is the 0.2.1 installer revision. Use `git show 2ff0f48:Sources/Core/Sync.swift` for comparison without switching branches. A fresh clone of JoKeks2023/rb-sync may lack this local work.
 - Local v1 preparation only. Do not push, merge, publish a release, replace an installation or distribute a development-signed build by default. Windows is deferred. Keep macOS 12 as the deployment target, with macOS 13.7.7 and 27 as priority systems.
 - Before **every** commit, push or merge follow [CONTRIBUTING](CONTRIBUTING.md). Check the diff, staged files, author and committer aliases, GitHub noreply addresses, binaries and history being shared. Run `git diff --cached --check` and `.githooks/check`. Keep personal paths, disk labels, hostnames, raw logs, credentials, signing identities and libraries out of Git.
 
@@ -26,11 +26,13 @@ Use **only Xcode MCP** for builds and tests. Reuse an existing connection and wo
 
 Use synthetic data in isolated temporary directories only. Never inspect, modify or disconnect production media, run a live sync, or launch real DJ apps against user libraries. For SMB testing use only the explicitly approved codex test folder and a unique subfolder. Hardware tests require disposable devices and coordination with the owner.
 
-**0.2.3 build verified.** Xcode MCP built the shared scheme. New synthetic tests cover allocation rounding and overflow, exFAT preflight, local state recovery and nested quota versus local write failures.
+**0.2.4 build verified.** Xcode MCP built the shared scheme. New synthetic tests cover allocation rounding and overflow, exFAT preflight, local state recovery and nested quota versus local write failures.
 
-Last run at the tested revision passed **52/52** XCTest cases via Xcode MCP. The resume tests simulate detachment, corrupted blocks, remount, interrupted pull, first publish, confirmed import and concurrent HEAD changes. They exercise the core directly. Hardware disconnects, GUI mount notifications, power loss and real exFAT behavior remain unverified.
+Version 0.2.4 retains the SSD publish request until commit, verifies drive identity periodically and checks the write reserve. See [transfer controls](README.md#transfer-controls-in-024) and [SSD recovery](ARCHITECTURE.md#ssd-copy-recovery). Check pause, manual stop, reconnect, idle sleep, stall warnings and local diagnostics on disposable hardware. The app deliberately leaves partial files alone. After journal recovery use Status and explicitly resume if offered. The exFAT regression test needed direct directory enumeration because Foundation omitted an unexpected companion file.
 
-Private archive relative to this worktree: `../RB-Sync-Installer-0.2.3.zip`. SHA-256 `3522bf98c0684917c58294303129f91f9467ebec88ec85aaa325eaeef2609601`. Installer, app and three launchers verified for arm64 and x86_64, Apple Development signed, minimum macOS 12, no notarization. The committed project uses local ad hoc signing. Keep any distribution configuration outside committed changes.
+Last run at the tested revision passed **62/62** XCTest cases via Xcode MCP. The resume tests simulate detachment, corrupted blocks, remount, interrupted pull, first publish, confirmed import and concurrent HEAD changes. They exercise the core directly. Hardware disconnects, GUI mount notifications, power loss and real exFAT behavior remain unverified.
+
+Private archive relative to this worktree: `../RB-Sync-Installer-0.2.4.zip`. SHA-256 `6a290f4455d1a302265c1f0528133024aeb3fcd69e0f81d61ebe18dea3b1e933`. Installer, app and three launchers verified for arm64 and x86_64, Apple Development signed, minimum macOS 12, no notarization. The committed project uses local ad hoc signing. Keep any distribution configuration outside committed changes.
 
 ## Code map and remaining v1 work
 

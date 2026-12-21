@@ -27,10 +27,58 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var t4 = UserDefaults.standard.string(forKey: "t4") ?? ""
     @Published var folders = UserDefaults.standard.stringArray(forKey: "media") ?? []
     @Published var progress: TransferProgress?
+    @Published var transferControl: TransferControl?
+    @Published var transferPaused = false
+    @Published var stopping = false
+    private var lastProgress = Date()
+    @Published var stalled = false
+
+    func controlTransfer(stop: Bool) {
+        guard let control = transferControl else { return }
+        guard control.request(pause: !stop && !transferPaused, stop: stop) else {
+            transferControl = nil
+            return
+        }
+        stopping = stop
+        transferPaused = !stop && !transferPaused
+        stalled = false
+        lastProgress = Date()
+    }
+
+    private func log(_ command: String, _ error: Error? = nil) {
+        var list = defaults.stringArray(forKey: "transferEvents") ?? []
+        list.append(TransferDiagnostics.event(command: command, phase: progress?.phase, error: error))
+        defaults.set(Array(list.suffix(64)), forKey: "transferEvents")
+    }
+
+    func showDiagnostics() {
+        let alert = NSAlert()
+        alert.messageText = "Local diagnostics"
+        alert.informativeText = "Last 64 operations · UTC · newest first. Stored on this Mac only."
+        let view = NSScrollView(frame: NSRect(x: 0, y: 0, width: 478, height: 245))
+        view.hasVerticalScroller = true
+        let text = NSTextView(frame: view.contentView.bounds)
+        text.isEditable = false
+        text.isVerticallyResizable = true
+        text.autoresizingMask = [.width]
+        text.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        let list = defaults.stringArray(forKey: "transferEvents") ?? []
+        text.string = list.isEmpty ? "No events yet." : list.reversed().joined(separator: "\n")
+        view.documentView = text
+        alert.accessoryView = view
+        alert.addButton(withTitle: "Close")
+        alert.addButton(withTitle: "Clear log")
+        if alert.runModal() == .alertSecondButtonReturn { defaults.removeObject(forKey: "transferEvents") }
+    }
+
     @Published var busy = false {
         didSet {
             if !busy {
                 progress = nil
+                transferControl = nil
+                transferPaused = false
+                stopping = false
+                stalled = false
                 pendingSSD = ssd != nil && ExternalSSD.interrupted(activeState)
                 if pendingSSD && diskName == nil { message = "Transfer paused. Reconnect the original SSD to resume." }
             }
@@ -158,6 +206,12 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                     if self.pendingSSD { self.message = "Transfer paused. Reconnect the original SSD to resume." }
                     self.waitingForDiskSync = false
                 } else if previous == nil && self.pendingSSD {
+                    if ExternalSSD.manuallyStopped(self.activeState) {
+                        self.waitingForResume = false
+                        self.message = "Stopped copy · choose Resume to continue."
+                        self.updateStatusIcon()
+                        return
+                    }
                     self.waitingForResume = true
                     self.waitingForDiskSync = false
                     self.message = "SSD transfer waiting for DJ apps to close."
@@ -615,6 +669,9 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func tick() {
+        if busy, transferControl != nil, !transferPaused, Date().timeIntervalSince(lastProgress) > 90 {
+            stalled = true
+        }
         if Date() >= nextProbe, share != nil { refreshConnection() }
         if ssd != nil && diskName == nil {
             if pendingSSD { refreshDisk() }
@@ -772,8 +829,16 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                 else { self.message = line }
             }
         })
+        if ssd != nil, offline == nil, !["status", "history", "forgetSSD"].contains(command) {
+            let control = TransferControl()
+            transferControl = control
+            engine.control = control
+            lastProgress = Date()
+        }
         engine.progress = { update in
             DispatchQueue.main.async {
+                self.lastProgress = Date()
+                self.stalled = false
                 self.progress = update
                 let percent = update.fraction.map { " · " + String(Int(100 * $0)) + "%" } ?? ""
                 self.item.button?.toolTip = update.phase + percent
@@ -789,6 +854,8 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                 }
                 if opening != nil { try operation.check() }
                 DispatchQueue.main.async {
+                    self.log(command)
+                    self.transferControl = nil
                     self.progress = nil
                     if offline == nil, self.share?.identity == nil { self.discover() }
                     if ["push", "sync", "automatic"].contains(command) { self.defaults.removeObject(forKey: "queuedPublish") }
@@ -807,12 +874,13 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                 }
             } catch {
                 DispatchQueue.main.async {
+                    self.log(command, error)
                     if self.ssd != nil, (error as? Failure)?.code == 8, opening != nil {
                         self.unavailable(command, opening: opening)
                         return
                     }
                     self.message = (error as? Failure)?.message ?? error.localizedDescription
-                    self.failed = true
+                    self.failed = (error as? Failure)?.code != 9
                     self.busy = false
                     if command == "automatic" {
                         self.item.button?.toolTip = self.message
@@ -1132,6 +1200,8 @@ struct Dashboard: View {
             HStack(spacing: 7) {
                 Image(systemName: model.folderMode || model.ssd != nil ? "externaldrive" : "cloud")
                 Menu(model.ssd != nil ? "External SSD" : model.rclone != nil ? "rclone" : model.cloud?.drive.rawValue ?? "Folder / SMB") {
+                    Button("Local diagnostics…") { model.showDiagnostics() }
+                    Divider()
                     Button("External SSD…") { model.selectSSD() }
                     if model.ssd != nil {
                         Button("Previous storage") { model.leaveSSD() }
@@ -1257,6 +1327,17 @@ struct Dashboard: View {
                 }.padding(8)
             }.disabled(model.busy)
             Graphite.line.frame(height: 1)
+            if model.busy, model.transferControl != nil {
+                HStack(spacing: 6) {
+                    Text(model.stopping ? "Stopping at a safe point…" : model.transferPaused ? "Paused · keep SSD connected" : model.stalled ? "No progress for 90 s · check the SSD" : "SSD transfer")
+                        .foregroundColor(model.stalled ? Graphite.amber : Graphite.text)
+                    Spacer()
+                    Button(model.transferPaused ? "Continue" : "Pause") { model.controlTransfer(stop: false) }
+                    Button("Stop") { model.controlTransfer(stop: true) }
+                        .help("Stop safely. Copied blocks remain available for manual resume.")
+                }.padding(.horizontal, 10).padding(.vertical, 4)
+                .disabled(model.stopping || model.transferControl?.canInterrupt == false)
+            }
             Group {
                 if model.busy, let progress = model.progress {
                     SyncProgressView(value: progress)

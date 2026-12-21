@@ -294,6 +294,8 @@ public struct Sync {
     var cloud: SnapshotTransport?
     var directSSD = false
     var ssdVolume: UUID?
+    public var control: TransferControl?
+    var volumeCheck: () throws -> Void = {}
     var layout: (URL) throws -> VolumeLayout = VolumeLayout.read
     var capacity: (URL) throws -> UInt64 = { folder in
         let stats = try fm.attributesOfFileSystem(forPath: folder.path)
@@ -328,13 +330,35 @@ public struct Sync {
         self.check = check
     }
 
-    func scan(_ root: URL, pass: QuickScan? = nil, prefix: String = "", baseline: Tree? = nil, meter: TransferMeter? = nil) throws -> Tree {
+    // Foundation can omit ._ entries. Inspect the transport directory itself
+    // before deciding whether an extra file is a generated companion.
+    private func transportNames(_ folder: URL) throws -> [String] {
+        guard let directory = opendir(folder.path) else { throw Failure("Cannot inspect exFAT folder.") }
+        defer { closedir(directory) }
+        var result = [String]()
+        while true {
+            errno = 0
+            guard let item = readdir(directory) else {
+                if errno != 0 { throw Failure("Cannot enumerate exFAT folder.") }
+                return result
+            }
+            let length = Int(item.pointee.d_namlen)
+            let name = withUnsafeBytes(of: &item.pointee.d_name) {
+                String(bytes: $0.prefix(length), encoding: .utf8)
+            }
+            guard let name = name else { throw Failure("Invalid exFAT filename encoding.") }
+            if name != "." && name != ".." { result.append(name) }
+        }
+    }
+
+    func scan(_ root: URL, transport: Bool = false, pass: QuickScan? = nil, prefix: String = "", baseline: Tree? = nil, meter: TransferMeter? = nil) throws -> Tree {
         var tree = Tree()
         // Reuse a single buffer for every file in this scan. Darwin.read
         // does not accumulate autoreleased Foundation Data in a long job.
         let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: 1024 * 1024, alignment: 64)
         defer { buffer.deallocate() }
         func visit(_ url: URL, _ key: String) throws {
+            try control?.poll()
             var info = stat()
             guard lstat(url.path, &info) == 0 else { throw Failure("Cannot read an entry. Check file access and mounts.") }
             let mode = Int(info.st_mode & 0o7777)
@@ -342,7 +366,8 @@ public struct Sync {
             switch info.st_mode & S_IFMT {
             case S_IFDIR:
                 tree[key] = Entry(mode: mode, size: 0, hash: nil)
-                for name in try fm.contentsOfDirectory(atPath: url.path) {
+                let names = try transport ? transportNames(url) : fm.contentsOfDirectory(atPath: url.path)
+                for name in names {
                     try autoreleasepool { try visit(url.child(name), key + "/" + name) }
                 }
             case S_IFREG:
@@ -363,6 +388,7 @@ public struct Sync {
                 var hash = SHA256()
                 var size: UInt64 = 0
                 while true {
+                    try control?.poll()
                     let n = Darwin.read(fd, buffer.baseAddress, buffer.count)
                     if n == 0 { break }
                     if n < 0 {
@@ -390,10 +416,16 @@ public struct Sync {
     }
 
     public func execute(_ args: [String]) throws {
+        let activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled], reason: "RB Sync transfer")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
         let context = WriteContext(state)
         do {
             try transfer(args, context: context)
         } catch {
+            if (error as? Failure)?.code == 9, ssdVolume != nil,
+               let job: SSDJob = try? state.child("ssd-transfer.json").read() {
+                try state.child("ssd-stop.json").save(job.token)
+            }
             if let problem = context.failure(error, capacity: capacity,
                     recovery: (try? state.child("pending.json").exists()) == true) {
                 throw problem
@@ -434,6 +466,7 @@ public struct Sync {
             throw Failure("Choose separate, non-overlapping directories")
         }
         guard try repo.exists() else { throw Failure("Repository unavailable. Local library may be stale.") }
+        try volumeCheck()
         let destinationLayout = try layout(repo)
         let syntheticModes = try translatesPermissions(repo) || destinationLayout.exFAT
         let target = directSSD ? "External SSD" : "Repository"
@@ -455,7 +488,7 @@ public struct Sync {
             else { try fm.copyItem(at: source, to: destination) }
         }
         var lastScan: QuickScan?
-        func combined(_ locations: [URL], quick: Snapshot? = nil) throws -> Tree? {
+        func combined(_ locations: [URL], transport: Bool = false, quick: Snapshot? = nil) throws -> Tree? {
             let pass = locations == roots ? QuickScan() : nil
             if let pass = pass {
                 lastScan = pass
@@ -467,14 +500,32 @@ public struct Sync {
             var result = Tree()
             for (root, path) in zip(roots, locations) where try path.exists() {
                 let prefix = key(root)
-                for (relative, entry) in try scan(path, pass: pass, prefix: prefix, baseline: quick?.files, meter: meter) {
+                for (relative, entry) in try scan(path, transport: transport, pass: pass, prefix: prefix, baseline: quick?.files, meter: meter) {
                     result[prefix + relative] = entry
                 }
             }
             return result.isEmpty ? nil : result
         }
         func verifiedRemote(_ paths: [URL], _ expected: Tree) throws -> Bool {
-            guard let actual = try combined(paths), actual.count == expected.count else { return false }
+            guard var actual = try combined(paths, transport: destinationLayout.exFAT) else { return false }
+            if destinationLayout.exFAT {
+                // Ignore only generated AppleDouble companions on the transport.
+                // A file explicitly in the manifest must always match its checksum.
+                for path in actual.keys where expected[path] == nil {
+                    guard let slash = path.lastIndex(of: "/"), actual[path]?.hash != nil else { return false }
+                    let name = path[path.index(after: slash)...]
+                    let companion = String(path[...slash]) + String(name.dropFirst(2))
+                    guard name.hasPrefix("._"), name.count > 2, expected[companion] != nil,
+                          let i = roots.firstIndex(where: { path.hasPrefix(key($0) + "/") }) else { return false }
+                    let relative = String(path.dropFirst(key(roots[i]).count + 1))
+                    let sidecar = try checkedPath(relative, below: paths[i])
+                    let handle = try FileHandle(forReadingFrom: sidecar)
+                    defer { try? handle.close() }
+                    guard try handle.read(upToCount: 8) == Data([0,5,22,7,0,2,0,0]) else { return false }
+                    actual.removeValue(forKey: path)
+                }
+            }
+            guard actual.count == expected.count else { return false }
             if !syntheticModes { return actual == expected }
             return actual.allSatisfy { name, entry in
                 guard let original = expected[name] else { return false }
@@ -595,7 +646,7 @@ public struct Sync {
             context.begin("Writing local recovery journal", state)
             try journal.save(transfer)
             try flushFile(journal)
-            if ssdVolume != nil { try fm.removeItem(at: record) }
+            if ssdVolume != nil && transfer.kind == .install { try fm.removeItem(at: record) }
         }
         func commit(_ transfer: PendingTransfer) throws {
             context.begin("Saving local state", state)
@@ -630,14 +681,18 @@ public struct Sync {
         }
         if try journal.exists() {
             try check()
+            try control?.poll(final: true)
             let pending: PendingTransfer = try journal.read()
             guard pending.repository == repository, pending.paths == pathsInOrder else {
                 throw Failure("Recovery pending. Reconnect the original repository and folders in the same order.", 6)
             }
+            var unfinished: SSDJob?
             if ssdVolume != nil, try record.exists() {
                 let job: SSDJob = try record.read()
-                guard job.token == pending.token else { throw Failure("SSD recovery mismatch.", 6) }
-                try fm.removeItem(at: record)
+                guard job.token == pending.token, job.repository == repository, job.volume == ssdVolume,
+                      job.snapshot == pending.snapshot, job.paths == pending.paths else { throw Failure("SSD recovery mismatch.", 6) }
+                if pending.kind == .install { try fm.removeItem(at: record) }
+                else { unfinished = job }
             }
             switch pending.kind {
             case .install:
@@ -658,12 +713,27 @@ public struct Sync {
                         device.base = id
                         device.files = pending.after
                         try commit(pending)
+                        if unfinished != nil { try fm.removeItem(at: record); unfinished = nil }
                         break
                     }
                     if id == device.base { break }
                     next = snapshot.parent
                 }
+                try volumeCheck()
                 try pending.release(mutex)
+                // A failed HEAD update can leave the verified payload in snapshots.
+                // Reclaim only our own unpublished directory, never a published ancestor.
+                if let job = unfinished, job.head == current, job.base == device.base,
+                   try folder(job.snapshot).exists() {
+                    let source = folder(job.snapshot)
+                    let partial = repo.child(".RB-Partial-" + job.snapshot.uuidString)
+                    let saved: Snapshot = try source.child("manifest.json").read()
+                    guard saved.id == job.snapshot, saved.parent == current, saved.files == pending.after,
+                          job.after == fingerprint(saved.files), try head.read() as UUID? == current,
+                          renamex_np(source.path, partial.path, UInt32(RENAME_EXCL)) == 0 else {
+                        throw Failure("Cannot recover unpublished SSD copy. Preserve the SSD and local state.", 6)
+                    }
+                }
             }
             try fm.removeItem(at: journal)
             throw Failure("Recovered an interrupted transfer. No further action ran. Review Status and backups, then retry.", 6)
@@ -718,17 +788,41 @@ public struct Sync {
         }
         report("Base " + (device.base?.uuidString ?? "none") + " · HEAD " + (current?.uuidString ?? "empty"))
         let published = try current.map(manifest)
+        let forgotten = state.child("forgotten-ssd-downloads.json")
+        func forgottenTokens() throws -> [UUID] {
+            try forgotten.exists() ? forgotten.read() : []
+        }
         if args == ["status"] {
-            if let snapshot = published {
-                let base = device.base?.uuidString.prefix(8) ?? "none"
-                report("Base \(base) · " + (try summary(snapshot)))
+            var status = "Base " + (device.base.map { String($0.uuidString.prefix(8)) } ?? "none")
+            status += try published.map { " · " + (try summary($0)) } ?? " · HEAD empty"
+            if ssdVolume != nil {
+                let active: SSDJob? = try record.exists() ? record.read() : nil
+                let other = try ExternalSSD.otherPartials(repo, excluding: active?.snapshot)
+                var abandoned = 0
+                for token in try forgottenTokens() where token != active?.token {
+                    for (i, root) in roots.enumerated() {
+                        let stage = root.deletingLastPathComponent().child("RB-Backup-\(token.uuidString)-\(i)")
+                        if try stage.exists() { abandoned += 1 }
+                    }
+                }
+                if abandoned > 0 { status += "\nForgotten local staging folders: \(abandoned). Review before cleanup." }
+                if active != nil { status += "\nUnfinished copy on this Mac · Resume or review before forgetting." }
+                if other > 0 { status += "\nOther partial SSD uploads: \(other). Check the other Mac before cleanup." }
             }
+            report(status)
             return
         }
         try check()
         var paused: SSDJob?
         if ssdVolume != nil, try record.exists(), args != ["verify"] {
             if args == ["forgetSSD"] {
+                if let job: SSDJob = try? record.read(), job.command != ["push"] {
+                    var tokens = try forgottenTokens()
+                    if !tokens.contains(job.token) {
+                        tokens.append(job.token)
+                        try forgotten.save(Array(tokens.suffix(128)))
+                    }
+                }
                 try fm.removeItem(at: record)
                 report("Transfer forgotten. Partial files retained.")
                 return
@@ -749,6 +843,32 @@ public struct Sync {
         if ssdVolume != nil {
             copier = SSDCopy(resume: paused != nil)
             copier?.nextFile = { context.file += 1 }
+            var disk = stat()
+            guard stat(repo.path, &disk) == 0 else { throw Failure("Cannot inspect SSD.") }
+            let deviceID = disk.st_dev
+            var budget = 0, deadline = 0.0
+            copier?.monitor = { bytes in
+                try control?.poll()
+                if bytes == 0 {
+                    var currentDisk = stat()
+                    guard stat(repo.path, &currentDisk) == 0, currentDisk.st_dev == deviceID else {
+                        throw Failure("SSD disconnected or replaced.", 8)
+                    }
+                }
+                let now = ProcessInfo.processInfo.systemUptime
+                budget -= bytes
+                if budget <= 0 || now >= deadline {
+                    try volumeCheck()
+                    if bytes > 0 || context.file > 0 {
+                        let free = try capacity(context.volume)
+                        guard free >= 16 * 1024 * 1024 else {
+                            throw Failure(context.phase + " · only " + amount(free) + " free. Restore the 16 MiB reserve before resuming.", 5)
+                        }
+                        budget = 32 * 1024 * 1024
+                    } else { budget = 1 }
+                    deadline = now + 2
+                }
+            }
         }
         if args == ["launch"] && current == nil { throw Failure("Publish the first snapshot before launching.") }
         if args == ["automatic"] && device.base == nil { throw Failure("Sync manually before enabling automatic publication.") }
@@ -769,16 +889,19 @@ public struct Sync {
         if launch, device.base == current, let snapshot = published {
             meter?.begin("Quick Sync · checking local files", tree: snapshot.files)
         } else {
-            try meter?.inventory(roots)
+            try meter?.inventory(roots, control: control)
         }
         let original = try combined(roots, quick: launch && device.base == current ? published : nil)
         func startCopy(_ command: [String], _ snapshot: Snapshot, _ token: UUID) throws {
             guard let volume = ssdVolume else { return }
+            try control?.poll()
+            try volumeCheck()
             let job = SSDJob(volume: volume, repository: repository, token: token, snapshot: snapshot.id,
                              head: current, base: device.base, paths: pathsInOrder, command: command,
                              before: original.map(fingerprint), after: snapshot.treeDigest)
             if let paused = paused {
                 guard paused == job else { throw Failure("SSD transfer no longer matches the original files.") }
+                if try state.child("ssd-stop.json").exists() { try fm.removeItem(at: state.child("ssd-stop.json")) }
             } else {
                 context.begin("Saving local resume record", state)
                 try record.save(job)
@@ -849,6 +972,7 @@ public struct Sync {
                 }
             }
             if !changed { report("Up to date"); return }
+            if destinationLayout.exFAT { try ExternalSSD.validateNames(files) }
             let id = paused?.snapshot ?? UUID()
             let token = paused?.token ?? UUID()
             var dir = copier == nil ? folder(id) : repo.child(".RB-Partial-" + id.uuidString)
@@ -946,12 +1070,16 @@ public struct Sync {
             try check()
             meter?.begin("Finalizing snapshot")
             try cloud?.prepare(snapshot, directory: dir)
+            try control?.poll(final: true)
+            try volumeCheck()
             try writeJournal(pending)
             do {
                 context.begin(target + " · locking publication", repo)
+                try volumeCheck()
                 try mutex.make()
             } catch {
                 try fm.removeItem(at: journal)
+                try volumeCheck()
                 if try mutex.exists() { throw Failure("Publication locked. Check other writers before retrying.") }
                 throw error
             }
@@ -961,6 +1089,7 @@ public struct Sync {
                 guard try head.read() as UUID? == current, try config.read() as UUID == repository else { throw conflict }
                 context.begin(target + " · finalizing snapshot", repo)
                 try checkpoint("beforeComplete")
+                try volumeCheck()
                 if copier != nil {
                     let final = folder(id)
                     guard renamex_np(dir.path, final.path, UInt32(RENAME_EXCL)) == 0 else {
@@ -972,12 +1101,14 @@ public struct Sync {
                 try dir.child("COMPLETE").save(id)
                 context.begin(target + " · publishing HEAD", repo)
                 try checkpoint("beforeHead")
+                try volumeCheck()
                 try check()
                 guard try config.read() as UUID == repository, try mutex.child(pending.token.uuidString).exists(),
                       try head.read() as UUID? == current, try manifest(id) == snapshot else {
                     throw Failure("Publication interrupted. Check the original share and run Status.", 6)
                 }
                 try cloud?.publish(snapshot)
+                try volumeCheck()
                 try head.save(id)
                 try checkpoint("afterHead")
                 guard try head.read() as UUID? == id, try config.read() as UUID == repository else {
@@ -986,10 +1117,12 @@ public struct Sync {
                 device.base = id
                 device.files = files
                 try commit(pending)
+                try volumeCheck()
+                if ssdVolume != nil { try fm.removeItem(at: record) }
                 try pending.release(mutex)
                 try fm.removeItem(at: journal)
             } catch {
-                try? pending.release(mutex)
+                if (try? volumeCheck()) != nil { try? pending.release(mutex) }
                 throw error
             }
             let sent = delta.values.filter { $0.hash != nil }.count
@@ -1047,7 +1180,7 @@ public struct Sync {
             }
         }
         meter?.begin(directSSD ? "Preparing local copies from SSD" : "Preparing local copies", tree: installedFiles)
-        if cloud == nil && snapshot.origins == nil && (restore || original == nil || original?.values.contains(where: { $0.hash != nil }) == false) {
+        if !destinationLayout.exFAT && cloud == nil && snapshot.origins == nil && (restore || original == nil || original?.values.contains(where: { $0.hash != nil }) == false) {
             let sources = roots.map { stored(folder(id), $0) }
             for i in installs {
                 context.begin("Local staging · copying folder #\(i + 1)", roots[i].deletingLastPathComponent())
@@ -1101,6 +1234,8 @@ public struct Sync {
               try config.read() as UUID == repository else { throw conflict }
         try check()
         try cloud?.checkTip()
+        try control?.poll(final: true)
+        try volumeCheck()
         try writeJournal(pending)
         meter?.begin("Installing folders and retaining backups")
         journalStarted = true

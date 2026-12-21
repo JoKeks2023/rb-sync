@@ -31,6 +31,8 @@ Use disposable macOS accounts and synthetic libraries only. Keep the production 
 
 On a disposable SSD, test interrupted Publish and Pull separately with Sync on connect disabled. Start in 0.2.2 or later. Simulate an interruption during copying using synthetic data. Reconnect the original disk to the same Mac and check automatic resume with RB Sync open and again after restarting it. Confirm the previous HEAD or local setup stays intact until commit. Verify the final result. Record filesystem, allocation unit, logical bytes, file count and free space before and after each run. Repeat on APFS and exFAT. Never pull a cable on production storage.
 
+For 0.2.4, also exercise Pause, Continue, Stop and manual Resume after relaunch. Check that a stopped copy does not restart on remount. Test a publication lock and an interruption just before HEAD changes. Review Status on both Macs. Confirm that diagnostics contain no paths and that clearing the log works. Check idle sleep protection and the 90-second warning with a disposable slow device. Preserve all partials until both Macs are accounted for.
+
 For interruptions during final commit, keep the original paths and state, reconnect the original disk and use **Status**. Follow the [recovery guide](ARCHITECTURE.md#recovery). Do not remove locks or journals to force another run.
 
 ## Absolute paths before launch — planned, not yet implemented
