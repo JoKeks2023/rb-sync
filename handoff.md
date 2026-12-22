@@ -1,11 +1,11 @@
 # RB Sync maintainer handoff
 
-Start here if taking over the local v1 work. Music path validation is implemented. No known code task is left that can be finished without a Release build, manual acceptance or hardware. The next step is packaging the release candidate, then hardware acceptance. Release notes are drafted in [RELEASE-NOTES.md](RELEASE-NOTES.md). See [CLAUDE.md](CLAUDE.md) for constraints. The product goal is the same usable DJ setup on a gig Mac and a studio Mac, including rekordbox, Traktor Pro 3 and 4 and shared media. Communicate with the owner in German.
+Start here if taking over the local v1 work. Music path validation is implemented. No known code task is left that can be finished without manual acceptance or hardware. The release candidate is packaged. The next step is the remaining manual check, then hardware acceptance. Release notes are drafted in [RELEASE-NOTES.md](RELEASE-NOTES.md). See [CLAUDE.md](CLAUDE.md) for constraints. The product goal is the same usable DJ setup on a gig Mac and a studio Mac, including rekordbox, Traktor Pro 3 and 4 and shared media. Communicate with the owner in German.
 
 ## Find the right checkout first
 
 - The app lives on local branch `codex/v1-prep` in the linked worktree `.build/v1-prep` under the outer checkout. The outer checkout is a separate website branch with uncommitted changes. Leave it intact. Run `git worktree list`, then check `git status -sb` and `git log -5 --oneline` inside the app worktree. Do not clean the outer build directory. It contains the app worktree and private packages.
-- The latest tested source is **1.0.0 (7)** at `65af10d`, Debug build only. `d865967` contains the path check and transfer hardening. The latest packaged app is **0.2.4 (6)** at `dca8fd1`. `2ff0f48` is the 0.2.1 installer revision. Use `git show <revision>:<file>` for comparison without switching branches. A fresh clone of JoKeks2023/rb-sync may lack this local work.
+- The latest tested source is **1.0.0 (7)** at `65af10d`, with a Release package built from the same source. `d865967` contains the path check and transfer hardening. The previous package is **0.2.4 (6)** at `dca8fd1`. `2ff0f48` is the 0.2.1 installer revision. Use `git show <revision>:<file>` for comparison without switching branches. A fresh clone of JoKeks2023/rb-sync may lack this local work.
 - Local v1 preparation only. Do not push, merge, publish a release, replace an installation or distribute a development-signed build by default. Windows is deferred. Keep macOS 12 as the deployment target, with macOS 13.7.7 and 27 as priority systems.
 - Before **every** commit, push or merge follow [CONTRIBUTING](CONTRIBUTING.md). Check the diff, staged files, author and committer aliases, GitHub noreply addresses, binaries and history being shared. Run `git diff --cached --check` and `.githooks/check`. Keep personal paths, disk labels, hostnames, raw logs, credentials, signing identities and libraries out of Git.
 
@@ -40,14 +40,16 @@ SSD behavior is described under [transfer controls](README.md#transfer-controls)
 
 ### Build the release candidate
 
-**Open.** On 2026-12-22 the first Release build through Xcode MCP was reported as cancelled by a user interaction after 0.1 seconds. The project file had just been edited, so a reload may also explain it. The owner was asked and chose not to build. Get approval before trying again.
+**Done** on 2026-12-22 from `91e0d4a`: `../RB-Sync-Installer-1.0.0.zip`, SHA-256 `d5394baf579b59c0413a220bd401bb2d8d208844e019a9407a16e1475b075da0`. Universal, minimum macOS 12, 1.0.0 (7), no personal paths, no entitlements. Apple Development signed with the 0.2.4 certificate, not notarized. The Release rb-sync completed init, push, pull and verify with synthetic data on arm64 and under Rosetta. The packaged app and installer have not been opened or installed yet.
 
-1. Start from a clean tree. Temporarily set the scheme's LaunchAction to Release. For local signing, temporarily set the identity and team in the project's Release configuration. Use the certificate that signed the 0.2.4 package. Never commit either change.
+To repeat it:
+
+1. Start from a clean tree. Temporarily set the scheme's LaunchAction to Release. Close and reopen the workspace through Xcode MCP after editing the project file. Otherwise Xcode may build with the old settings. For local signing, temporarily set the identity and team in the project's Release configuration. Use the certificate that signed the 0.2.4 package. Never commit either change.
 2. Build with `BuildProject`. Release does not set ONLY_ACTIVE_ARCH, and ARCHS resolves to arm64 and x86_64. Confirm the result with `lipo -archs` for the installer, the app, all three launchers and rb-sync.
 3. Check the signatures, minimum macOS 12, version 1.0.0 (7) and embedded personal paths with `strings`. Package with ditto next to the older archives, record the SHA-256 here, then revert the temporary changes.
 4. Launch the packaged app only in an isolated profile. Installing it needs a separate approval.
 
-The previous private archive is `../RB-Sync-Installer-0.2.4.zip`. SHA-256 `6a290f4455d1a302265c1f0528133024aeb3fcd69e0f81d61ebe18dea3b1e933`. Apple Development signed, not notarized. Public distribution needs a Developer ID Application certificate and notarization, both missing.
+The previous private archive is `../RB-Sync-Installer-0.2.4.zip`. SHA-256 `6a290f4455d1a302265c1f0528133024aeb3fcd69e0f81d61ebe18dea3b1e933`. Apple Development signed, not notarized. Public distribution needs Developer ID signing and notarization. A Developer ID Application certificate is now in the keychain of the M5 Mac but has not been used for RB Sync.
 
 ## Code map and remaining v1 work
 
