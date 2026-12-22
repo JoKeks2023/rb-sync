@@ -148,8 +148,10 @@ extension SyncTests {
     }
 
     func testLegacyPreferencesMigrateOnce() throws {
-        let name = "test.rbsync." + UUID().uuidString
+        // A fixed name. macOS keeps an empty file for every suite ever used.
+        let name = "test.rbsync"
         let preferences = try XCTUnwrap(UserDefaults(suiteName: name))
+        preferences.removePersistentDomain(forName: name)
         defer { preferences.removePersistentDomain(forName: name) }
         preferences.set("current", forKey: "repo")
         LegacySetup.migrate(["repo": "old", "media": ["one", "two"], "automatic": true, "unknown": 1], to: preferences)
