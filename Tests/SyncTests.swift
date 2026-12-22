@@ -171,7 +171,7 @@ extension SyncTests {
 }
 
 extension SyncTests {
-    private func fixture(_ body: (Sync, Sync) throws -> Void) throws {
+    func fixture(_ body: (Sync, Sync) throws -> Void) throws {
         let root = fm.temporaryDirectory.child(UUID().uuidString)
         try root.make()
         defer { try? fm.removeItem(at: root) }
@@ -194,17 +194,17 @@ extension SyncTests {
         try body(a, b)
     }
 
-    private func writeVersion(_ device: Sync, _ version: UInt8) throws {
+    func writeVersion(_ device: Sync, _ version: UInt8) throws {
         try Data([version]).write(to: device.local.child("master.db"))
         try Data([version]).write(to: device.media[0].child("song.wav"))
     }
 
-    private func assertVersion(_ device: Sync, _ version: UInt8) throws {
+    func assertVersion(_ device: Sync, _ version: UInt8) throws {
         XCTAssertEqual(try Data(contentsOf: device.local.child("master.db")), Data([version]))
         XCTAssertEqual(try Data(contentsOf: device.media[0].child("song.wav")), Data([version]))
     }
 
-    private func expectRecovery(_ device: Sync, command: String = "status") {
+    func expectRecovery(_ device: Sync, command: String = "status") {
         XCTAssertThrowsError(try device.execute([command])) { error in
             XCTAssertEqual((error as? Failure)?.code, 6, String(describing: error))
         }
@@ -1281,7 +1281,7 @@ extension SyncTests {
 }
 
 extension SyncTests {
-    private func memoryBytes() throws -> UInt64 {
+    func memoryBytes() throws -> UInt64 {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
         let result = withUnsafeMutablePointer(to: &info) { ptr in
@@ -1410,7 +1410,7 @@ extension SyncTests {
 }
 
 extension SyncTests {
-    private func testDisk(_ device: Sync) throws -> ExternalSSD {
+    func testDisk(_ device: Sync) throws -> ExternalSSD {
         ExternalSSD(volume: UUID(), path: [], repository: try device.repo.child("repository.json").read())
     }
 

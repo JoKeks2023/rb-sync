@@ -14,18 +14,18 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         app.run()
         exit(0)
     }
-    let defaults = UserDefaults.standard
-    @Published var useDJIcons = UserDefaults.standard.bool(forKey: "useDJIcons") {
+    let defaults = Profile.defaults
+    @Published var useDJIcons = Profile.defaults.bool(forKey: "useDJIcons") {
         didSet {
             defaults.set(useDJIcons, forKey: "useDJIcons")
             refreshDockIcons()
         }
     }
-    @Published var repo = UserDefaults.standard.string(forKey: "repo") ?? ""
-    @Published var library = UserDefaults.standard.string(forKey: "library") ?? fm.homeDirectoryForCurrentUser.child("Library/Pioneer/rekordbox").path
-    @Published var t3 = UserDefaults.standard.string(forKey: "t3") ?? ""
-    @Published var t4 = UserDefaults.standard.string(forKey: "t4") ?? ""
-    @Published var folders = UserDefaults.standard.stringArray(forKey: "media") ?? []
+    @Published var repo = Profile.defaults.string(forKey: "repo") ?? ""
+    @Published var library = Profile.defaults.string(forKey: "library") ?? Profile.library
+    @Published var t3 = Profile.defaults.string(forKey: "t3") ?? ""
+    @Published var t4 = Profile.defaults.string(forKey: "t4") ?? ""
+    @Published var folders = Profile.defaults.stringArray(forKey: "media") ?? []
     @Published var progress: TransferProgress?
     @Published var transferControl: TransferControl?
     @Published var transferPaused = false
@@ -90,29 +90,29 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     }
     @Published var failed = false { didSet { updateStatusIcon() } }
     @Published var history = [String]()
-    @Published var automatic = UserDefaults.standard.bool(forKey: "automatic") {
+    @Published var automatic = Profile.defaults.bool(forKey: "automatic") {
         didSet {
             defaults.set(automatic, forKey: "automatic")
-            if !automatic { schedule.due = nil; defaults.removeObject(forKey: "queuedPublish") }
+            if !automatic { schedule.due = nil; defaults.removeObject(forKey: "queuedPublish"); defaults.removeObject(forKey: "publishDue") }
         }
     }
-    var schedule = AutoPublish(lastNight: UserDefaults.standard.object(forKey: "night") as? Date)
+    var schedule = AutoPublish(lastNight: Profile.defaults.object(forKey: "night") as? Date)
     var pending: DockTarget?
     var started = false
     var window: NSWindow!
     var item: NSStatusItem!
     var ready: Bool { !busy && !showRemoteSetup && (!folderMode || !repo.isEmpty) }
-    @Published var cloud = UserDefaults.standard.data(forKey: "cloudAccount").flatMap {
+    @Published var cloud = Profile.defaults.data(forKey: "cloudAccount").flatMap {
         try? JSONDecoder().decode(CloudAccount.self, from: $0)
     }
-    @Published var rclone = UserDefaults.standard.data(forKey: "rcloneAccount").flatMap {
+    @Published var rclone = Profile.defaults.data(forKey: "rcloneAccount").flatMap {
         try? JSONDecoder().decode(RcloneAccount.self, from: $0)
     }
-    @Published var ssd = UserDefaults.standard.data(forKey: "externalSSD").flatMap {
+    @Published var ssd = Profile.defaults.data(forKey: "externalSSD").flatMap {
         try? JSONDecoder().decode(ExternalSSD.self, from: $0)
     }
     @Published var diskName: String?
-    @Published var syncOnConnect = UserDefaults.standard.bool(forKey: "syncOnConnect") {
+    @Published var syncOnConnect = Profile.defaults.bool(forKey: "syncOnConnect") {
         didSet { defaults.set(syncOnConnect, forKey: "syncOnConnect") }
     }
     private var diskCheck = UUID()
@@ -279,7 +279,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         message = "Repository connected. Check Status before syncing."
     }
 
-    private var baseState: URL { fm.homeDirectoryForCurrentUser.child("Library/Application Support/RBSync") }
+    private var baseState: URL { Profile.state }
     private var activeState: URL { ssd.map { baseState.child($0.directory) } ?? rclone.map { baseState.child($0.directory) } ?? cloud.map { baseState.child($0.directory) } ?? baseState }
 
     private func canSwitch() -> Bool {
@@ -374,9 +374,9 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
 
 
 
-    @Published var share = UserDefaults.standard.data(forKey: "smbShare").flatMap { try? JSONDecoder().decode(SMBShare.self, from: $0) }
+    @Published var share = Profile.defaults.data(forKey: "smbShare").flatMap { try? JSONDecoder().decode(SMBShare.self, from: $0) }
     @Published var connection = "Checking"
-    @Published var reconnect = !UserDefaults.standard.bool(forKey: "disableReconnect") {
+    @Published var reconnect = !Profile.defaults.bool(forKey: "disableReconnect") {
         didSet {
             defaults.set(!reconnect, forKey: "disableReconnect")
             if reconnect { refreshConnection() }
@@ -476,7 +476,96 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         callback?(result)
     }
 
-    private func unavailable(_ command: String, opening: URL?) {
+    struct Opening {
+        let app: URL
+        let deck: DockTarget
+    }
+
+    // MARK: Music paths
+
+    @Published var showPaths = false
+    @Published var pathReports = [TrackReport]()
+    @Published var exportPath = Profile.defaults.string(forKey: "rekordboxXML") ?? ""
+    var exportFile: URL? {
+        exportPath.isEmpty ? TrackCheck.discoverExport(in: folders.map { URL(fileURLWithPath: $0) }) : URL(fileURLWithPath: exportPath)
+    }
+
+    func setExport(_ url: URL?) {
+        exportPath = url?.path ?? ""
+        defaults.set(exportPath, forKey: "rekordboxXML")
+        pathReports = []
+    }
+
+    func chooseExport() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.xml]
+        panel.message = "Choose the collection exported by rekordbox."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        setExport(url)
+        checkPaths()
+    }
+
+    private func trackCheck(_ deck: DockTarget) -> TrackCheck? {
+        let synced = folders.map { URL(fileURLWithPath: $0) }
+        switch deck {
+        case .rb: return library.isEmpty ? nil : .rekordbox(library: URL(fileURLWithPath: library), export: exportFile, synced: synced)
+        case .t3: return t3.isEmpty ? nil : .traktor(URL(fileURLWithPath: t3), title: deck.title, synced: synced)
+        case .t4: return t4.isEmpty ? nil : .traktor(URL(fileURLWithPath: t4), title: deck.title, synced: synced)
+        }
+    }
+
+    private func logPaths(_ report: TrackReport) {
+        var list = defaults.stringArray(forKey: "transferEvents") ?? []
+        list.append(TransferDiagnostics.paths(report))
+        defaults.set(Array(list.suffix(64)), forKey: "transferEvents")
+    }
+
+    func checkPaths() {
+        guard !busy else { return }
+        let checks = DockTarget.allCases.compactMap(trackCheck)
+        guard !checks.isEmpty else { message = "Choose a rekordbox or Traktor library first."; return }
+        busy = true
+        failed = false
+        message = "Checking music paths…"
+        pathReports = []
+        DispatchQueue.global(qos: .userInitiated).async {
+            let reports = checks.map { $0.run() }
+            DispatchQueue.main.async {
+                self.pathReports = reports
+                reports.forEach(self.logPaths)
+                self.failed = reports.contains { $0.verdict == .problems }
+                self.message = reports.map { $0.app + " · " + $0.summary }.joined(separator: "\n")
+                self.busy = false
+            }
+        }
+    }
+
+    // Returns false when the user wants to fix the paths first. Libraries are
+    // already in sync at this point, so opening anyway cannot lose data.
+    private func confirmPaths(_ report: TrackReport) -> Bool {
+        let key = "acceptedPaths-" + report.app
+        guard report.verdict == .problems, defaults.string(forKey: key) != report.problemDigest else { return true }
+        show()
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "\(report.problems) of \(report.total) tracks may not load in \(report.app)"
+        let states = TrackState.allCases.filter { $0.isProblem && report.counts[$0, default: 0] > 0 }
+        alert.informativeText = (states.map { "\(report.counts[$0]!) · \($0.title)\n\($0.advice)" } + report.notes).joined(separator: "\n\n")
+        alert.addButton(withTitle: "Show Details")
+        alert.addButton(withTitle: "Open Anyway")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "Do not warn again about exactly these tracks"
+        let choice = alert.runModal()
+        if choice == .alertSecondButtonReturn {
+            if alert.suppressionButton?.state == .on { defaults.set(report.problemDigest, forKey: key) }
+            return true
+        }
+        if choice == .alertFirstButtonReturn { showPaths = true }
+        return false
+    }
+
+    private func unavailable(_ command: String, opening: Opening?) {
         busy = false
         message = ssd != nil ? "Connect the original writable SSD." : "NAS offline. Check the network or use Sign In."
         if command == "automatic" { defaults.set(true, forKey: "queuedPublish") }
@@ -563,6 +652,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         }
         if ssd != nil { refreshDisk(); message = "Checking external SSD…" }
         else if share == nil { discover() } else { refreshConnection() }
+        if automatic { schedule.due = defaults.object(forKey: "publishDue") as? Date }
         started = true
         if let target = pending {
             pending = nil
@@ -666,6 +756,8 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         guard automatic, let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               [app.bundleIdentifier, app.localizedName, app.executableURL?.path].compactMap({ $0 }).contains(where: isDJProcess) else { return }
         schedule.closed(at: Date())
+        // Survives quitting or a crash before the pending publication starts.
+        defaults.set(schedule.due, forKey: "publishDue")
     }
 
     func tick() {
@@ -698,6 +790,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
             return
         }
         defaults.removeObject(forKey: "queuedPublish")
+        defaults.removeObject(forKey: "publishDue")
         defaults.set(schedule.lastNight, forKey: "night")
         run("automatic")
     }
@@ -738,7 +831,9 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
             }
             target = url
         }
-        if let target = target { run("launch", opening: target) }
+        if let target = target, let deck = DockTarget.allCases.first(where: { $0.title == title }) {
+            run("launch", opening: Opening(app: target, deck: deck))
+        }
     }
 
     func save() {
@@ -774,8 +869,12 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         else if kind == "Traktor Pro 4" { t4 = path }
         else if !folders.contains(path) { folders.append(path) }
         save()
+        if kind != "Shared repository", let problem = LocalVolume.replacementProblem(URL(fileURLWithPath: path)) {
+            failed = true
+            message = "Publishing works, but Pull and Restore cannot replace this folder. " + problem
+        }
     }
-    func run(_ command: String, id: String? = nil, opening: URL? = nil) {
+    func run(_ command: String, id: String? = nil, opening: Opening? = nil) {
         guard ready else { return }
         if let id = id {
             let alert = NSAlert()
@@ -810,7 +909,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
-    private func execute(_ command: String, id: String?, opening: URL?, offline: UUID? = nil) {
+    private func execute(_ command: String, id: String?, opening: Opening?, offline: UUID? = nil) {
         busy = true
         message = "Checking setup…"
         history = []
@@ -845,6 +944,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
             }
         }
         let operation = engine
+        let tracks = opening.flatMap { trackCheck($0.deck) }
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 if let identity = offline {
@@ -852,7 +952,12 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                 } else {
                     try provider.execute(operation, [command] + (id.map { [$0] } ?? []))
                 }
-                if opening != nil { try operation.check() }
+                var paths: TrackReport?
+                if opening != nil {
+                    DispatchQueue.main.async { self.progress = nil; self.message = "Checking music paths…" }
+                    paths = tracks?.run()
+                    try operation.check()
+                }
                 DispatchQueue.main.async {
                     self.log(command)
                     self.transferControl = nil
@@ -860,11 +965,22 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                     if offline == nil, self.share?.identity == nil { self.discover() }
                     if ["push", "sync", "automatic"].contains(command) { self.defaults.removeObject(forKey: "queuedPublish") }
                     if let target = opening {
-                        NSWorkspace.shared.openApplication(at: target, configuration: .init()) { _, error in
+                        if let paths = paths {
+                            self.pathReports = [paths]
+                            self.logPaths(paths)
+                            guard self.confirmPaths(paths) else {
+                                self.failed = true
+                                self.message = "Not opened · " + paths.summary
+                                self.busy = false
+                                return
+                            }
+                        }
+                        NSWorkspace.shared.openApplication(at: target.app, configuration: .init()) { _, error in
                             DispatchQueue.main.async {
                                 self.busy = false
                                 self.failed = error != nil
-                                self.message = error?.localizedDescription ?? (offline == nil ? "Opened " : "Opened offline · ") + target.lastPathComponent
+                                self.message = error?.localizedDescription ?? [(offline == nil ? "Opened " : "Opened offline · ") + target.deck.title, paths?.summary]
+                                    .compactMap { $0 }.joined(separator: " · ")
                             }
                         }
                         return
@@ -892,7 +1008,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     }
 }
 
-private enum Graphite {
+enum Graphite {
     static func rgb(_ value: Int) -> Color {
         Color(.sRGB, red: Double(value >> 16) / 255,
               green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
@@ -906,7 +1022,7 @@ private enum Graphite {
     static let amber = rgb(0xffad48)
 }
 
-private struct UtilityButton: ButtonStyle {
+struct UtilityButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     var primary = false
     var selected = false
@@ -1145,6 +1261,8 @@ struct Dashboard: View {
                 Button("Publish") { model.run("push") }
                 Button("Status") { model.run("status") }
                 Button("Verify") { model.run("verify") }.help("Check local and stored files with SHA-256")
+                Button("Paths…") { model.showPaths = true; model.checkPaths() }
+                    .help("Check whether the tracks in your DJ libraries can be found on this Mac")
             }.disabled(!model.ready)
             Spacer(minLength: 4)
             Button("Dock Apps…") { model.revealDockApps() }
@@ -1359,5 +1477,6 @@ struct Dashboard: View {
         .background(Graphite.canvas).preferredColorScheme(.dark)
         .frame(minWidth: 475, idealWidth: 540, minHeight: 400, idealHeight: 434)
         .sheet(isPresented: $model.showRemoteSetup) { RemoteSetup(model: model) }
+        .background(EmptyView().sheet(isPresented: $model.showPaths) { PathReportView(model: model) })
     }
 }

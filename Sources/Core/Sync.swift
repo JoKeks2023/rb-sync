@@ -49,6 +49,8 @@ private struct Confirmation: Codable {
     let checked: Date
     let matches: Bool
     let audit: Bool?
+    // Salted digests of media locations. Compared between Macs, never shown.
+    var folders: [String: String]? = nil
 }
 
 // Use normalized paths and explicit field boundaries, independent of JSON key order.
@@ -107,7 +109,7 @@ struct Snapshot: Codable, Equatable {
     let created: Date
     let media: [String]?
     let traktor: [String]?
-    let files: Tree
+    var files: Tree
     var origins: [String: Origin]? = nil
     var digest: String? = nil
 
@@ -137,9 +139,11 @@ public func idle() throws {
         [$0.bundleIdentifier, $0.localizedName, $0.executableURL?.path].compactMap { $0 }
             .contains(where: isDJProcess)
     }
-    guard ps.terminationStatus == 0, !names.isEmpty, !running,
-          !isDJProcess(names) else {
-        throw Failure("Cannot confirm rekordbox and Traktor are closed. Quit both and retry.", 3)
+    let active = Set(names.split(separator: "\n").map(String.init).filter(isDJProcess).map { ($0 as NSString).lastPathComponent })
+    guard ps.terminationStatus == 0, !names.isEmpty, !running, active.isEmpty else {
+        // rekordbox keeps a background agent that has to be quit separately.
+        let list = active.isEmpty ? "" : " Still running: " + active.sorted().prefix(3).joined(separator: ", ") + "."
+        throw Failure("Cannot confirm rekordbox and Traktor are closed. Quit both and retry." + list, 3)
     }
 }
 
@@ -170,8 +174,8 @@ private struct PendingTransfer: Codable {
     let repository: UUID
     let snapshot: UUID
     let paths: [String]
-    let before: Tree?
-    let after: Tree
+    var before: Tree?
+    var after: Tree
 
     func backup(_ root: URL, index: Int) -> URL {
         root.deletingLastPathComponent().child("RB-Backup-\(token.uuidString)-\(index)")
@@ -283,10 +287,10 @@ private func requireSpace(_ copies: [(URL, UInt64, String)], capacity: (URL) thr
     }
 }
 
-private func flushFile(_ url: URL) throws {
-    let handle = try FileHandle(forWritingTo: url)
-    defer { try? handle.close() }
-    try handle.synchronize()
+// Explain a denied read. Other errors keep their system code for diagnosis.
+private func readError(_ url: URL, _ code: Int32) -> Error {
+    guard code == EACCES || code == EPERM else { return LocalVolume.posix(code) }
+    return Failure("No permission to read " + url.lastPathComponent + ". Check the file and Privacy & Security → Files and Folders.")
 }
 
 public struct Sync {
@@ -307,6 +311,9 @@ public struct Sync {
     }
     var replayChanges: ([URL], UInt64) -> Set<String>? = EventReplay.changes
     var checkpoint: (String) throws -> Void = { _ in }
+    var exclusiveRename: (String, String) -> Int32 = { renamex_np($0, $1, UInt32(RENAME_EXCL)) }
+    var settle: (URL) throws -> Void = LocalVolume.settle
+    var replacementProblem: (URL) -> String? = LocalVolume.replacementProblem
 
     var repo: URL
     let local, state: URL
@@ -360,14 +367,14 @@ public struct Sync {
         func visit(_ url: URL, _ key: String) throws {
             try control?.poll()
             var info = stat()
-            guard lstat(url.path, &info) == 0 else { throw Failure("Cannot read an entry. Check file access and mounts.") }
+            guard lstat(url.path, &info) == 0 else { throw readError(url, errno) }
             let mode = Int(info.st_mode & 0o7777)
-            guard tree[key] == nil else { throw Failure("Ambiguous path") }
+            guard tree[key] == nil else { throw Failure("Two names differ only in their encoding: " + url.lastPathComponent) }
             switch info.st_mode & S_IFMT {
             case S_IFDIR:
                 tree[key] = Entry(mode: mode, size: 0, hash: nil)
                 let names = try transport ? transportNames(url) : fm.contentsOfDirectory(atPath: url.path)
-                for name in names {
+                for name in names where !isFinderMetadata(name) {
                     try autoreleasepool { try visit(url.child(name), key + "/" + name) }
                 }
             case S_IFREG:
@@ -378,12 +385,12 @@ public struct Sync {
                     return
                 }
                 let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
-                guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+                guard fd >= 0 else { throw readError(url, errno) }
                 defer { close(fd) }
                 var opened = stat()
                 guard fstat(fd, &opened) == 0, opened.st_mode & S_IFMT == S_IFREG,
                       opened.st_dev == info.st_dev, opened.st_ino == info.st_ino else {
-                    throw Failure("A file changed before hashing. Retry with DJ apps closed.")
+                    throw Failure("A file changed before hashing: " + url.lastPathComponent + ". Retry with DJ apps closed.")
                 }
                 var hash = SHA256()
                 var size: UInt64 = 0
@@ -403,12 +410,12 @@ public struct Sync {
                 if pass != nil {
                     var after = stat()
                     guard lstat(url.path, &after) == 0, FileStamp(after) == stamp, size == stamp.size else {
-                        throw Failure("A file changed during hashing. Retry with DJ apps closed.")
+                        throw Failure("A file changed during hashing: " + url.lastPathComponent + ". Retry with DJ apps closed.")
                     }
                 }
                 meter?.file()
                 tree[key] = Entry(mode: mode, size: size, hash: Data(hash.finalize()).base64EncodedString())
-            default: throw Failure("Unsupported file or link")
+            default: throw Failure("Unsupported file or link: " + url.lastPathComponent)
             }
         }
         try visit(root, "")
@@ -438,7 +445,7 @@ public struct Sync {
     }
 
     static func initializeRepository(_ repo: URL, identifier: UUID) throws {
-        guard try repo.exists(), try fm.contentsOfDirectory(atPath: repo.path).allSatisfy({ $0 == ".DS_Store" }) else {
+        guard try repo.exists(), try fm.contentsOfDirectory(atPath: repo.path).allSatisfy(isFinderMetadata) else {
             throw Failure("Choose an empty repository directory.")
         }
         try repo.child("snapshots").make()
@@ -482,10 +489,24 @@ public struct Sync {
             if let copier = copier { try copier.directory(url) }
             else { try url.make() }
         }
-        func copy(_ source: URL, to destination: URL) throws {
-            if let copier = copier { try copier.copy(source, to: destination, meter: meter, checkpoint: checkpoint) }
-            else if let meter = meter { try meter.copy(source, to: destination) }
-            else { try fm.copyItem(at: source, to: destination) }
+        // `local` marks copies between folders on this Mac. Those can share
+        // storage on APFS. A resumed file is compared block by block instead.
+        func copy(_ source: URL, to destination: URL, local: Bool = false) throws {
+            try LocalVolume.walk(source, to: destination, directory: prepareDirectory) { from, target in
+                try control?.poll()
+                if local, try !target.exists(), LocalVolume.clone(from, to: target) {
+                    if let meter = meter, let entry = try? fm.attributesOfItem(atPath: target.path)[.size] as? NSNumber {
+                        meter.add(entry.uint64Value)
+                        meter.file()
+                    }
+                } else if let copier = copier {
+                    try copier.copy(from, to: target, meter: meter, checkpoint: checkpoint)
+                } else if let meter = meter {
+                    try meter.copy(from, to: target)
+                } else {
+                    try LocalVolume.copyFile(from, to: target)
+                }
+            }
         }
         var lastScan: QuickScan?
         func combined(_ locations: [URL], transport: Bool = false, quick: Snapshot? = nil) throws -> Tree? {
@@ -555,12 +576,19 @@ public struct Sync {
             report("Repository initialized")
             return
         }
-        let current: UUID? = try head.read()
+        // A damaged marker needs a decision, not a retry or a new repository.
+        func intact<T: Decodable>(_ url: URL, _ name: String) throws -> T {
+            do { return try url.read() }
+            catch is DecodingError {
+                throw Failure(name + " is damaged. Keep every copy unchanged and follow the recovery guide.", 6)
+            }
+        }
+        let current: UUID? = try intact(head, "The repository index HEAD.json")
         func folder(_ id: UUID) -> URL { snapshots.child(id.uuidString) }
         func manifest(_ id: UUID) throws -> Snapshot {
             let dir = folder(id)
             let marker: UUID = try dir.child("COMPLETE").read()
-            let snapshot: Snapshot = try dir.child("manifest.json").read()
+            var snapshot: Snapshot = try dir.child("manifest.json").read()
             guard marker == id, snapshot.id == id else { throw Failure("Invalid snapshot") }
             if let digest = snapshot.digest, digest != fingerprint(snapshot.files) {
                 throw Failure("Manifest checksum mismatch")
@@ -570,6 +598,8 @@ public struct Sync {
                     throw Failure("Invalid payload reference")
                 }
             }
+            snapshot.files = withoutFinderMetadata(snapshot.files)
+            snapshot.origins = snapshot.origins?.filter { snapshot.files[$0.key] != nil }
             return snapshot
         }
         func source(_ snapshot: Snapshot, path: String) throws -> URL {
@@ -627,8 +657,9 @@ public struct Sync {
         defer { close(lock) }
         guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw Failure("Another sync is active") }
         let file = state.child("state.json")
-        var device: State = try file.exists() ? file.read() : State(repository: repository, device: UUID())
+        var device: State = try file.exists() ? intact(file, "The local state") : State(repository: repository, device: UUID())
         guard device.repository == repository else { throw Failure("Different repository") }
+        device.files = device.files.map(withoutFinderMetadata)
         let record = state.child("ssd-transfer.json")
         let journal = state.child("pending.json")
         let mutex = repo.child("publish.lock")
@@ -645,14 +676,14 @@ public struct Sync {
         func writeJournal(_ transfer: PendingTransfer) throws {
             context.begin("Writing local recovery journal", state)
             try journal.save(transfer)
-            try flushFile(journal)
+            try LocalVolume.flush(journal)
             if ssdVolume != nil && transfer.kind == .install { try fm.removeItem(at: record) }
         }
         func commit(_ transfer: PendingTransfer) throws {
             context.begin("Saving local state", state)
             device.receipt = transfer.token
             try file.save(device)
-            try flushFile(file)
+            try LocalVolume.flush(file)
         }
         func rollback(_ transfer: PendingTransfer) throws {
             // Derive progress from both trees, including a crash immediately after rename.
@@ -682,7 +713,9 @@ public struct Sync {
         if try journal.exists() {
             try check()
             try control?.poll(final: true)
-            let pending: PendingTransfer = try journal.read()
+            var pending: PendingTransfer = try journal.read()
+            pending.before = pending.before.map(withoutFinderMetadata)
+            pending.after = withoutFinderMetadata(pending.after)
             guard pending.repository == repository, pending.paths == pathsInOrder else {
                 throw Failure("Recovery pending. Reconnect the original repository and folders in the same order.", 6)
             }
@@ -728,17 +761,20 @@ public struct Sync {
                     let source = folder(job.snapshot)
                     let partial = repo.child(".RB-Partial-" + job.snapshot.uuidString)
                     let saved: Snapshot = try source.child("manifest.json").read()
+                    let refused = Failure("Cannot recover unpublished SSD copy. Preserve the SSD and local state.", 6)
                     guard saved.id == job.snapshot, saved.parent == current, saved.files == pending.after,
-                          job.after == fingerprint(saved.files), try head.read() as UUID? == current,
-                          renamex_np(source.path, partial.path, UInt32(RENAME_EXCL)) == 0 else {
-                        throw Failure("Cannot recover unpublished SSD copy. Preserve the SSD and local state.", 6)
-                    }
+                          job.after == fingerprint(saved.files), try head.read() as UUID? == current else { throw refused }
+                    do { try LocalVolume.moveExclusively(source, to: partial, rename: exclusiveRename) } catch { throw refused }
                 }
             }
             try fm.removeItem(at: journal)
             throw Failure("Recovered an interrupted transfer. No further action ran. Review Status and backups, then retry.", 6)
         }
         let confirmations = repo.child("devices")
+        let mediaDigests = Dictionary(uniqueKeysWithValues: media.map { url -> (String, String) in
+            let text = repository.uuidString + "\0" + url.standardizedFileURL.path.precomposedStringWithCanonicalMapping
+            return (url.lastPathComponent, Data(SHA256.hash(data: Data(text.utf8))).base64EncodedString())
+        })
         func confirm(_ snapshot: Snapshot, matches: Bool, audit: Bool? = nil) throws {
             if !(try file.exists()) { try file.save(device) }
             context.begin(target + " · saving verification", repo)
@@ -746,8 +782,8 @@ public struct Sync {
             let url = confirmations.child(device.device.uuidString + ".json")
             let previous: Confirmation? = try? url.read()
             let failedAudit = previous?.snapshot == snapshot.id && previous?.audit == false
-            let stamp = Confirmation(snapshot: snapshot.id, digest: snapshot.treeDigest,
-                                     checked: Date(), matches: matches, audit: audit ?? (failedAudit ? false : nil))
+            let stamp = Confirmation(snapshot: snapshot.id, digest: snapshot.treeDigest, checked: Date(), matches: matches,
+                                     audit: audit ?? (failedAudit ? false : nil), folders: mediaDigests)
             try url.save(stamp)
         }
         func summary(_ snapshot: Snapshot) throws -> String {
@@ -771,6 +807,10 @@ public struct Sync {
                     else if !stamp.matches { status = "local differences" }
                     else { status = stamp.audit == true ? (cloud == nil ? "local + NAS verified" : "local + cloud verified") : "local matched HEAD" }
                     lines.append("\(label) · \(status) · \(stamp.checked.formatted())")
+                    let moved = (stamp.folders ?? [:]).filter { mediaDigests[$0.key] != nil && mediaDigests[$0.key] != $0.value }.keys
+                    if peer != device.device, !moved.isEmpty {
+                        lines.append("\(label) · different absolute path: " + moved.sorted().joined(separator: ", ") + ". Tracks may not load.")
+                    }
                 }
             }
             if otherDevices == 0 { lines.append(cloud == nil ? "Second Mac unconfirmed" : "Cloud receipts are local to this session") }
@@ -795,6 +835,17 @@ public struct Sync {
         if args == ["status"] {
             var status = "Base " + (device.base.map { String($0.uuidString.prefix(8)) } ?? "none")
             status += try published.map { " · " + (try summary($0)) } ?? " · HEAD empty"
+            if try mutex.exists() {
+                status += "\nPublication lock present. Another Mac may be publishing. If all Macs are idle, follow the recovery guide."
+            }
+            var backups = Set<String>()
+            for root in roots {
+                let parent = root.deletingLastPathComponent()
+                for name in (try? fm.contentsOfDirectory(atPath: parent.path)) ?? [] where name.hasPrefix("RB-Backup-") {
+                    backups.insert(parent.child(name).path)
+                }
+            }
+            if !backups.isEmpty { status += "\nRetained local backup folders: \(backups.count). Review before deleting." }
             if ssdVolume != nil {
                 let active: SSDJob? = try record.exists() ? record.read() : nil
                 let other = try ExternalSSD.otherPartials(repo, excluding: active?.snapshot)
@@ -883,6 +934,17 @@ public struct Sync {
         if (published?.media ?? names) != names {
             throw Failure("Media folder names must match the published setup. Use a new repository and state to change the set.")
         }
+        // Cloned files need a directory entry but no second copy of their data.
+        func cloned(_ tree: Tree, shared: Set<String>, when reused: (String, Entry) -> String? = { path, _ in path }) -> Tree {
+            guard !shared.isEmpty else { return tree }
+            var result = tree
+            for (path, entry) in tree where entry.hash != nil {
+                guard let source = reused(path, entry),
+                      let root = roots.first(where: { source.hasPrefix(key($0) + "/") }), shared.contains(key(root)) else { continue }
+                result[path] = Entry(mode: entry.mode, size: 0, hash: entry.hash)
+            }
+            return result
+        }
         // Only a launch at the same HEAD can use cached local checksums.
         // Never allow cache hits to authorize publication, recovery or a swap.
         let launch = args == ["launch"]
@@ -905,7 +967,7 @@ public struct Sync {
             } else {
                 context.begin("Saving local resume record", state)
                 try record.save(job)
-                try flushFile(record)
+                try LocalVolume.flush(record)
             }
         }
         if let paused = paused, paused.before != original.map(fingerprint) {
@@ -986,7 +1048,8 @@ public struct Sync {
             let metadataBytes = UInt64(try JSONEncoder().encode(snapshot).count)
             // A dedicated SSD already has a private, unpublished staging directory.
             // Avoid reserving another copy of the collection on the source Mac.
-            let localCost = try directSSD ? 0 : layout(state).cost(delta)
+            let shared = Set(roots.filter { LocalVolume.supportsCloning(from: $0, to: state) }.map(key))
+            let localCost = try directSSD ? 0 : layout(state).cost(cloned(delta, shared: shared))
             try requireSpace([(state, localCost, "Local staging"), (state, metadataBytes * 3, "Local state"),
                               (snapshots, cost, targetInfo), (snapshots, metadataBytes, targetInfo)],
                              capacity: capacity, report: report)
@@ -1016,7 +1079,7 @@ public struct Sync {
                     for root in roots {
                         try check()
                         report("Staging " + root.lastPathComponent)
-                        try copy(root, to: stored(stage, root))
+                        try copy(root, to: stored(stage, root), local: true)
                     }
                     meter?.begin("Verifying staged checksums", tree: files)
                     guard try combined(roots.map { stored(stage, $0) }) == files else { throw Failure("Local copy changed") }
@@ -1039,7 +1102,7 @@ public struct Sync {
                 for (path, entry) in changedFiles where !directSSD {
                     let staged = try payloadPath(path, in: stage)
                     try fm.createDirectory(at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try copy(localURL(path), to: staged)
+                    try copy(localURL(path), to: staged, local: true)
                     guard try scan(staged)[""] == entry else { throw Failure("Staging verification failed") }
                 }
                 try check()
@@ -1072,6 +1135,8 @@ public struct Sync {
             try cloud?.prepare(snapshot, directory: dir)
             try control?.poll(final: true)
             try volumeCheck()
+            context.begin(target + " · flushing written data", repo)
+            if cloud == nil { try settle(repo) }
             try writeJournal(pending)
             do {
                 context.begin(target + " · locking publication", repo)
@@ -1092,13 +1157,12 @@ public struct Sync {
                 try volumeCheck()
                 if copier != nil {
                     let final = folder(id)
-                    guard renamex_np(dir.path, final.path, UInt32(RENAME_EXCL)) == 0 else {
-                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-                    }
+                    try LocalVolume.moveExclusively(dir, to: final, rename: exclusiveRename)
                     dir = final
                 }
                 publishing = true
                 try dir.child("COMPLETE").save(id)
+                if cloud == nil { try settle(repo) }
                 context.begin(target + " · publishing HEAD", repo)
                 try checkpoint("beforeHead")
                 try volumeCheck()
@@ -1110,6 +1174,7 @@ public struct Sync {
                 try cloud?.publish(snapshot)
                 try volumeCheck()
                 try head.save(id)
+                if cloud == nil { try settle(repo) }
                 try checkpoint("afterHead")
                 guard try head.read() as UUID? == id, try config.read() as UUID == repository else {
                     throw Failure("Unconfirmed publication. Reconnect and check Status.", 6)
@@ -1149,6 +1214,12 @@ public struct Sync {
         let stages = roots.indices.map { pending.backup(roots[$0], index: $0) }
         var unchanged = Set<Int>()
         var downloaded = 0, reused = 0
+        let index = restore ? [:] : fileIndex(original ?? [:])
+        // Prefer the same path, then any local file with the same checksum.
+        func localMatch(_ path: String, _ entry: Entry) -> String? {
+            guard !restore, let hash = entry.hash else { return nil }
+            return original?[path]?.hash == hash ? path : index[hash]
+        }
         var storage = [(state, UInt64(try JSONEncoder().encode(pending).count) +
                                UInt64(try JSONEncoder().encode(published?.files).count), "Local state")]
         for (i, root) in roots.enumerated() {
@@ -1158,8 +1229,11 @@ public struct Sync {
                 reused += entries.values.filter { $0.hash != nil }.count
                 continue
             }
+            if let problem = replacementProblem(root) { throw Failure(problem) }
             let parent = root.deletingLastPathComponent()
-            let cost = try layout(parent).cost(entries)
+            let shared = Set(try roots.filter { try $0.exists() && LocalVolume.supportsCloning(from: $0, to: parent) }.map(key))
+            let incoming = Tree(uniqueKeysWithValues: entries.map { (key(root) + $0.key, $0.value) })
+            let cost = try layout(parent).cost(cloned(incoming, shared: shared, when: localMatch))
             storage.append((parent, try copier?.remaining(cost, at: stages[i]) ?? cost, "Local staging · folder #\(i + 1)"))
         }
         try requireSpace(storage, capacity: capacity, report: report)
@@ -1192,7 +1266,6 @@ public struct Sync {
             }
             downloaded = snapshot.files.values.filter { $0.hash != nil }.count
         } else {
-            let index = fileIndex(original ?? [:])
             for i in installs {
                 context.begin("Local staging · copying folder #\(i + 1)", roots[i].deletingLastPathComponent())
                 try check()
@@ -1205,12 +1278,11 @@ public struct Sync {
                     try fm.createDirectory(at: child, withIntermediateDirectories: true)
                 }
                 for (relative, entry) in entries {
-                    guard let hash = entry.hash else { continue }
+                    guard entry.hash != nil else { continue }
                     let path = key(roots[i]) + relative
                     let child = try checkedPath(String(relative.dropFirst()), below: stages[i])
-                    let match = original?[path]?.hash == hash ? path : index[hash]
-                    if let match = match, !restore {
-                        try copy(localURL(match), to: child)
+                    if let match = localMatch(path, entry) {
+                        try copy(localURL(match), to: child, local: true)
                         reused += 1
                     } else {
                         try copy(source(snapshot, path: path), to: child)
@@ -1236,6 +1308,15 @@ public struct Sync {
         try cloud?.checkTip()
         try control?.poll(final: true)
         try volumeCheck()
+        // Staged data and later the swaps must survive a power loss before the
+        // journal or local state describes them.
+        func settleInstalled() throws {
+            for i in installs {
+                context.begin("Flushing local folder #\(i + 1)", roots[i].deletingLastPathComponent())
+                try settle(roots[i].deletingLastPathComponent())
+            }
+        }
+        try settleInstalled()
         try writeJournal(pending)
         meter?.begin("Installing folders and retaining backups")
         journalStarted = true
@@ -1255,6 +1336,7 @@ public struct Sync {
         try check()
         meter?.begin("Verifying installed checksums", tree: snapshot.files)
         guard try combined(roots) == snapshot.files else { throw Failure("Installation verification failed", 6) }
+        try settleInstalled()
         device.base = current
         device.files = published?.files
         context.begin("Saving local state", state)

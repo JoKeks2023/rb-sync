@@ -50,12 +50,12 @@ final class TransferMeter {
             guard lstat(url.path, &info) == 0 else { throw Failure("Cannot inspect a local entry.") }
             switch info.st_mode & S_IFMT {
             case S_IFDIR:
-                for name in try fm.contentsOfDirectory(atPath: url.path) { try walk(url.child(name)) }
+                for name in try fm.contentsOfDirectory(atPath: url.path) where !isFinderMetadata(name) { try walk(url.child(name)) }
             case S_IFREG:
                 files += 1
                 bytes += UInt64(info.st_size)
                 emit()
-            default: throw Failure("Unsupported file or link")
+            default: throw Failure("Unsupported file or link: " + url.lastPathComponent)
             }
         }
         for root in roots where try root.exists() { try walk(root) }
@@ -134,6 +134,13 @@ final class TransferMeter {
 
 // A small, fixed vocabulary keeps paths, identifiers and raw system messages out of diagnostics.
 public enum TransferDiagnostics {
+    public static func paths(_ report: TrackReport, at date: Date = Date()) -> String {
+        let deck = ["rekordbox", "Traktor Pro 3", "Traktor Pro 4"].contains(report.app) ? report.app : "library"
+        let counts = TrackState.allCases.filter { report.counts[$0, default: 0] > 0 }
+            .map { $0.rawValue + "=" + String(report.counts[$0]!) }
+        return ([ISO8601DateFormatter().string(from: date), "paths", deck, "\(report.verdict)"] + counts).joined(separator: "  ")
+    }
+
     public static func event(command: String, phase: String?, error: Error?, at date: Date = Date()) -> String {
         let actions = ["push", "pull", "sync", "automatic", "status", "verify", "restore",
                        "launch", "onMount", "resumeSSD", "forgetSSD", "history"]

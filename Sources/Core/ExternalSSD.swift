@@ -171,26 +171,24 @@ final class SSDCopy {
 
     private func error() -> NSError { NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
 
+    // Copies a single file. LocalVolume.walk handles directories.
     func copy(_ source: URL, to target: URL, meter: TransferMeter?, checkpoint: (String) throws -> Void) throws {
         try monitor(0)
         var info = stat()
         guard lstat(source.path, &info) == 0 else { throw error() }
-        if info.st_mode & S_IFMT == S_IFDIR {
-            try directory(target)
-            for name in try fm.contentsOfDirectory(atPath: source.path) {
-                try autoreleasepool {
-                    try copy(source.child(name), to: target.child(name), meter: meter, checkpoint: checkpoint)
-                }
-            }
-            guard copyfile(source.path, target.path, nil, copyfile_flags_t(COPYFILE_METADATA | COPYFILE_NOFOLLOW)) == 0 else { throw error() }
-            return
-        }
         guard info.st_mode & S_IFMT == S_IFREG else { throw Failure("Unsupported SSD source.") }
         nextFile()
         let src = open(source.path, O_RDONLY | O_NOFOLLOW)
         guard src >= 0 else { throw error() }
         defer { close(src) }
         let existing = try resume && target.exists()
+        if existing {
+            // A finished file already carries the source permissions. It lives in
+            // our private staging folder, so make it writable for comparison.
+            LocalVolume.unlock(target)
+            var info = stat()
+            if lstat(target.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 { _ = chmod(target.path, 0o600) }
+        }
         let dst = open(target.path, O_RDWR | O_NOFOLLOW | O_NONBLOCK | (existing ? 0 : O_CREAT | O_EXCL), 0o600)
         guard dst >= 0 else { throw error() }
         defer { close(dst) }
