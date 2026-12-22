@@ -1006,9 +1006,21 @@ public struct Sync {
         let changed = baseline != device.files
         let behind = device.base != current
         let restore = args.first == "restore"
-        let conflict = Failure("Conflict. Back up local changes and use restore <id> to explicitly select a snapshot.", 4)
+        func conflict() -> Failure {
+            guard changed else { return Failure("Conflict. Another Mac published a newer version. This Mac has no edits. Pull first.", 4) }
+            guard let prior = device.files else {
+                return Failure("Conflict. This Mac has files that were never synced with this repository. Back them up, then use restore <id> to replace them.", 4)
+            }
+            let edits: [String] = roots.compactMap { root in
+                let prefix = key(root) + "/"
+                let paths = Set((original ?? [:]).keys).union(prior.keys).filter { $0.hasPrefix(prefix) && original?[$0] != prior[$0] }
+                return paths.isEmpty ? nil : "\(root.lastPathComponent) (\(paths.count))"
+            }
+            return Failure("Conflict. Both this Mac and the repository changed. Changed items here: " + (edits.isEmpty ? "folder setup" : edits.joined(separator: ", "))
+                + ". Nothing was replaced. Back up local changes, then use restore <id> to explicitly select a snapshot.", 4)
+        }
         if let snapshot = published, !behind && !restore && original == snapshot.files {
-            guard try head.read() as UUID? == current else { throw conflict }
+            guard try head.read() as UUID? == current else { throw conflict() }
             if launch {
                 lastScan?.persist(file: cacheFile, repository: repository, snapshot: snapshot.id, roots: roots)
                 report("Quick Sync · \(lastScan?.hits ?? 0) cached · 0 files transferred")
@@ -1023,10 +1035,10 @@ public struct Sync {
         if args == ["automatic"] && !changed { report("No local changes"); return }
         if args == ["launch"] && !behind {
             guard roots.allSatisfy({ original?[key($0)] != nil }) else { throw Failure("Missing local folder. Check the setup before launching.") }
-            guard try head.read() as UUID? == current else { throw conflict }
+            guard try head.read() as UUID? == current else { throw conflict() }
         }
         if args == ["automatic"] || args == ["push"] || (args == ["sync"] && !behind) {
-            guard !behind else { throw conflict }
+            guard !behind else { throw conflict() }
             guard let files = original, roots.allSatisfy({ files[key($0)] != nil }), files.contains(where: { $0.key.hasPrefix("/") && $0.value.hash != nil }) else { throw Failure("Missing or empty library") }
             for version in versions {
                 guard files[version + "/collection.nml"]?.hash != nil else {
@@ -1151,7 +1163,7 @@ public struct Sync {
             do {
                 try mutex.child(pending.token.uuidString).make()
                 try check()
-                guard try head.read() as UUID? == current, try config.read() as UUID == repository else { throw conflict }
+                guard try head.read() as UUID? == current, try config.read() as UUID == repository else { throw conflict() }
                 context.begin(target + " · finalizing snapshot", repo)
                 try checkpoint("beforeComplete")
                 try volumeCheck()
@@ -1206,7 +1218,7 @@ public struct Sync {
             guard cursor == id else { throw Failure("Snapshot is outside published history") }
         }
         guard let snapshot = try (restore ? manifest(id) : published) else { throw Failure("No published snapshot") }
-        if !restore && changed && original != snapshot.files && !(device.base == nil && original?.keys.allSatisfy { roots.map(key).contains($0) } == true) { throw conflict }
+        if !restore && changed && original != snapshot.files && !(device.base == nil && original?.keys.allSatisfy { roots.map(key).contains($0) } == true) { throw conflict() }
         guard (snapshot.media ?? []) == names, (snapshot.traktor ?? []) == versions else { throw Failure("Snapshot folder configuration differs. Restore to a separate matching setup.") }
         try checkOrigins(snapshot)
         let pending = PendingTransfer(kind: .install, token: paused?.token ?? UUID(), repository: repository,
@@ -1303,7 +1315,7 @@ public struct Sync {
         }
         meter?.begin("Checking for local edits", tree: original)
         guard try combined(roots) == original, try head.read() as UUID? == current,
-              try config.read() as UUID == repository else { throw conflict }
+              try config.read() as UUID == repository else { throw conflict() }
         try check()
         try cloud?.checkTip()
         try control?.poll(final: true)

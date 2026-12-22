@@ -123,6 +123,17 @@ extension SyncTests {
             report = check.run()
             XCTAssertEqual(report.verdict, .partial)
             XCTAssertTrue(report.summary.contains("Library changed"), report.summary)
+            // The main file is old but the write-ahead log holds newer edits.
+            try age(database, -60)
+            let log = library.child("master.db-wal")
+            try Data().write(to: log)
+            try age(log, 60)
+            XCTAssertEqual(check.run().verdict, .verified)
+            try Data([1]).write(to: log)
+            try age(log, 60)
+            XCTAssertEqual(check.run().verdict, .partial)
+            try fm.removeItem(at: log)
+            try age(database, 60)
             // Later analysis files extend an outdated export without duplicates.
             try analysis(song.path, in: library, "a")
             try analysis(media.path + "/new.wav", in: library, "b")

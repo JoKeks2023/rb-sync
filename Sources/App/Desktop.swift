@@ -954,7 +954,13 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                 }
                 var paths: TrackReport?
                 if opening != nil {
-                    DispatchQueue.main.async { self.progress = nil; self.message = "Checking music paths…" }
+                    DispatchQueue.main.async {
+                        // The transfer is over. Its controls and stall warning no longer apply.
+                        self.transferControl = nil
+                        self.stalled = false
+                        self.progress = nil
+                        self.message = "Checking music paths…"
+                    }
                     paths = tracks?.run()
                     try operation.check()
                 }

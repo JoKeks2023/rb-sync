@@ -112,3 +112,17 @@ public enum LocalVolume {
         unlock(target)
     }
 }
+
+public enum LegacySetup {
+    static let keys = ["repo", "library", "media", "t3", "t4", "automatic", "night",
+                       "app-rekordbox", "app-Traktor Pro 3", "app-Traktor Pro 4"]
+
+    // Runs once. Settings already made in the current app always win.
+    public static func migrate(_ old: [String: Any], to preferences: UserDefaults) {
+        guard !preferences.bool(forKey: "importedLegacySetup") else { return }
+        for key in keys where preferences.object(forKey: key) == nil {
+            if let value = old[key] { preferences.set(value, forKey: key) }
+        }
+        preferences.set(true, forKey: "importedLegacySetup")
+    }
+}

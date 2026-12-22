@@ -188,7 +188,7 @@ public struct TrackCheck {
                 let parser = CollectionParser(.rekordbox, volumes: volumes, startupDisk: startupDisk,
                                               cancelled: { cancelled.isSet }, found: { locations.append($0) })
                 try parser.read(export)
-                let database = Self.modified(library.child("master.db"))
+                let database = Self.databaseDate(library)
                 let exported = Self.modified(export)
                 current = exported != nil && database != nil && exported! >= database!
                 report.sources.append("rekordbox XML export" + Self.date(export))
@@ -261,6 +261,15 @@ public struct TrackCheck {
             if stat(other, &info) == 0, info.st_mode & S_IFMT == S_IFREG { return other }
         }
         return nil
+    }
+
+    // Recent edits can still sit in the write-ahead log beside the database.
+    private static func databaseDate(_ library: URL) -> Date? {
+        guard let main = modified(library.child("master.db")) else { return nil }
+        var info = stat()
+        let log = library.child("master.db-wal")
+        guard stat(log.path, &info) == 0, info.st_size > 0, let later = modified(log) else { return main }
+        return max(main, later)
     }
 
     private static func modified(_ url: URL) -> Date? {

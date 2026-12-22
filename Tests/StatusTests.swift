@@ -90,4 +90,75 @@ extension SyncTests {
             XCTAssertLessThan(used, 150 * 1_048_576)
         }
     }
+
+    func testConflictNamesTheChangedFolders() throws {
+        func message(_ device: Sync, _ command: String) -> String {
+            var text = ""
+            XCTAssertThrowsError(try device.execute([command])) {
+                XCTAssertEqual(($0 as? Failure)?.code, 4)
+                text = ($0 as? Failure)?.message ?? ""
+            }
+            return text
+        }
+        try fixture { a, b in
+            try a.execute(["push"])
+            let behind = message(b, "push")
+            XCTAssertTrue(behind.contains("no edits") && behind.contains("Pull first"), behind)
+            try Data([9]).write(to: b.media[0].child("song.wav"))
+            for command in ["push", "pull", "sync", "launch", "automatic"] {
+                let text = message(b, command)
+                XCTAssertTrue(text.contains("Tracks (1)"), text)
+                XCTAssertFalse(text.contains("library (") || text.contains(b.media[0].path), text)
+            }
+            XCTAssertEqual(try Data(contentsOf: b.media[0].child("song.wav")), Data([9]))
+            let fresh = Sync(repo: a.repo, local: a.repo.deletingLastPathComponent().child("C/library"),
+                             state: a.repo.deletingLastPathComponent().child("C/state"),
+                             media: [a.repo.deletingLastPathComponent().child("C/Tracks")], report: { _ in }, check: {})
+            try fresh.local.deletingLastPathComponent().make()
+            try fresh.local.make()
+            try fresh.media[0].make()
+            try writeVersion(fresh, 7)
+            XCTAssertTrue(message(fresh, "pull").contains("never synced"))
+            try assertVersion(fresh, 7)
+        }
+    }
+
+    // Two independent devices publish at the same moment.
+    func testSimultaneousPublicationKeepsBothEdits() throws {
+        for _ in 0..<8 {
+            try fixture { a, b in
+                try writeVersion(b, 3)
+                let devices = [a, b], lock = NSLock()
+                var errors = [Error?](repeating: nil, count: 2)
+                DispatchQueue.concurrentPerform(iterations: 2) { i in
+                    do { try devices[i].execute(["push"]) } catch { lock.lock(); errors[i] = error; lock.unlock() }
+                }
+                XCTAssertEqual(errors.filter { $0 == nil }.count, 1, String(describing: errors))
+                let winner = errors[0] == nil ? 0 : 1, loser = 1 - winner
+                try assertVersion(a, 2)
+                try assertVersion(b, 3)
+                XCTAssertFalse(try a.repo.child("publish.lock").exists())
+                try devices[winner].execute(["verify"])
+                XCTAssertThrowsError(try devices[loser].execute(["push"])) { XCTAssertEqual(($0 as? Failure)?.code, 4) }
+                let head: UUID = try a.repo.child("HEAD.json").read()
+                try devices[loser].execute(["restore", head.uuidString])
+                try assertVersion(devices[loser], winner == 0 ? 2 : 3)
+            }
+        }
+    }
+
+    func testLegacyPreferencesMigrateOnce() throws {
+        let name = "test.rbsync." + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { preferences.removePersistentDomain(forName: name) }
+        preferences.set("current", forKey: "repo")
+        LegacySetup.migrate(["repo": "old", "media": ["one", "two"], "automatic": true, "unknown": 1], to: preferences)
+        XCTAssertEqual(preferences.string(forKey: "repo"), "current")
+        XCTAssertEqual(preferences.stringArray(forKey: "media"), ["one", "two"])
+        XCTAssertTrue(preferences.bool(forKey: "automatic"))
+        XCTAssertNil(preferences.object(forKey: "unknown"))
+        preferences.removeObject(forKey: "media")
+        LegacySetup.migrate(["media": ["three"]], to: preferences)
+        XCTAssertNil(preferences.stringArray(forKey: "media"))
+    }
 }
