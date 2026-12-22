@@ -114,7 +114,7 @@ struct PathReportView: View {
         }
         .disabled(model.busy)
         .font(.system(size: 12)).buttonStyle(UtilityButton()).controlSize(.small)
-        .foregroundColor(Graphite.text).padding(16).frame(width: 500)
+        .foregroundColor(Graphite.text).padding(16).frame(width: 490)
         .background(Graphite.canvas).preferredColorScheme(.dark)
     }
 }

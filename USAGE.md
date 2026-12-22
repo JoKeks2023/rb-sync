@@ -12,13 +12,17 @@ Set RB_REPO in each terminal. These examples use a disposable library. Without o
 
 `status` runs pending recovery first and can move folders back. Otherwise it prints base and HEAD. `history` lists published IDs newest first. Sync publishes local changes when current and pulls when behind. A conflict requires manual review. Save both versions independently. `rb-sync restore <id>` explicitly replaces the local library, keeping the previous directory beside it as RB-Backup-*. Restoring an older snapshot prepares a local change. Push to publish it as a new revision.
 
-Exit codes are 0 for success, 1 for operational errors, 2 for usage, 3 for process checks, 4 for conflicts, 5 for space or quota errors, 6 for recovery or uncertain publication and 7 for local verification differences or a changing baseline. On failure keep rekordbox closed, check the mount and permissions, inspect backups and retry when safe. Never initialize over an unavailable repository.
+Exit codes are 0 for success, 1 for operational errors, 2 for usage, 3 for process checks, 4 for conflicts, 5 for space or quota errors, 6 for recovery, damaged state or uncertain publication, 7 for local verification differences, a changing baseline or music path problems and 10 for music paths that could not be verified. On failure keep rekordbox closed, check the mount and permissions, inspect backups and retry when safe. Never initialize over an unavailable repository.
 
 ## Compare devices
 
 Run `rb-sync verify` on each Mac, then `rb-sync status`. Verify compares the complete local setup and all files used by the current NAS version against the manifest. Status reads the latest device receipts. They do not prove present-day equality on an offline device. A normal sync validates local data and transferred files, then records the local match. Idle Macs do not send heartbeats.
 
-Always use a separate local state folder for each device. Copying state between Macs duplicates their device identifier and causes them to overwrite one another’s receipt. A receipt contains a random identifier in its filename, a snapshot ID, checksum, check time and result. No computer name or local path is needed.
+Always use a separate local state folder for each device. Copying state between Macs duplicates their device identifier and causes them to overwrite one another’s receipt. A receipt contains a random identifier in its filename, a snapshot ID, checksum, check time and result. It also holds one digest per media folder path, combined with the repository ID. Status uses it to report that a folder has a different absolute path on another Mac. The path itself is not stored, but someone with the repository could confirm a guess.
+
+## Music paths
+
+`rb-sync paths` checks the tracks referenced by the local DJ libraries. It is read-only and needs no repository. It reads `RB_LIBRARY`, `RB_TRAKTOR3`, `RB_TRAKTOR4` and `RB_MEDIA`. Set `RB_XML` to a rekordbox XML export, or save it as `rekordbox.xml` at the top of a media folder. The output lists private paths. Review it before sharing.
 
 ## Media
 

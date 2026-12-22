@@ -26,6 +26,10 @@ Development-signed builds are local test artifacts. Do not distribute them as no
 
 The deployment target is macOS 12. The default signature is local and ad hoc. For distribution, configure your signing identity and team locally and use **Product → Archive**. Builds are not notarized by default.
 
+Running the shared scheme from Xcode sets `RB_SYNC_PROFILE=Development`. That profile has its own preferences and state folder and starts without a library, so development never opens the installed setup. Installed apps do not set it.
+
+Six tests create real disk images. They are skipped unless `RB_DISK_IMAGE_TESTS=1` is set in the test environment.
+
 ## Targets
 
 | Target | Product |

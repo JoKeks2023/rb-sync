@@ -90,7 +90,7 @@ public struct TrackReport {
             return text
         case .problems:
             let parts = TrackState.allCases.filter { $0.isProblem && counts[$0, default: 0] > 0 }
-                .map { "\(counts[$0]!) " + $0.title.lowercased() }
+                .map { "\(counts[$0]!) " + $0.title.prefix(1).lowercased() + $0.title.dropFirst() }
             return "Music paths · \(problems) of \(total) need attention · " + parts.joined(separator: ", ")
         }
     }

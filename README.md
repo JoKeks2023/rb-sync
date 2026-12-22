@@ -60,7 +60,7 @@ Use **Resume** to retry manually. If the folders or version changed, review both
 
 RB Sync matches the disk by volume UUID, relative path and repository ID. **Previous storage** returns to the previous target. SSD and NAS have independent histories and sync state, while both use the same local DJ folders. Changes imported from one target will appear as local edits to the other. The SSD mode has automated tests using simulated disks. Physical ejection and reconnect still need hardware testing.
 
-### Transfer controls in 0.2.4
+### Transfer controls
 
 - **Pause** holds the running SSD job at a safe checkpoint. Keep the disk attached and choose **Continue** to proceed. **Stop** ends the job at a checkpoint and retains staged data for manual **Resume**. If you stop before staging begins, start the action again. Final publication, recovery and folder swaps cannot be cancelled.
 - RB Sync requests protection against idle system sleep while syncing. Closing the lid, forced sleep, device removal and power loss can still interrupt a transfer. After 90 seconds without progress the app warns you. A blocked system call may take time to return.
@@ -142,6 +142,19 @@ With auto-publish enabled, an offline publication is queued until connectivity r
 
 An unchanged launch leaves the NAS receipt untouched. The timestamp under **Status** still reflects the last confirmation. Use **Verify** on each Mac for a fresh byte-by-byte checksum audit, especially before a gig. Quick Sync cannot detect silent corruption that leaves file metadata and events unchanged.
 
+## Music paths before launch
+
+DJ libraries store absolute file paths. **Pull & Open** and the Dock launchers check them after a successful sync or offline check and before the DJ app starts. **Paths…** runs the same check at any time. Everything is read-only. RB Sync never edits a database or moves a track.
+
+| App | Source |
+| :--- | :--- |
+| rekordbox | A collection exported with **File → Export Collection in xml format**. Save it as `rekordbox.xml` at the top of a synced media folder and both Macs find it. Export again after changes. |
+| Traktor Pro 3 / 4 | `collection.nml` in the selected root |
+
+rekordbox encrypts its own database, so RB Sync does not read it. Without a current export the result is **not verified**, never a success. The app still opens and the status line says so.
+
+The report separates missing files, a different path on this Mac, disconnected volumes, unreadable files, cloud-only files and references that cannot be checked. A file with the same name elsewhere does not count as a match. If tracks are affected, choose **Show Details**, **Open Anyway** or **Cancel**. Accepting a set of tracks silences the warning until that set changes. The check confirms that files exist. It does not compare their audio or prove that a track plays.
+
 ## Dock launchers
 
 Keep the four apps together. Click **Dock Apps…** in RB Sync and drag the launchers you use to the Dock.
@@ -190,6 +203,8 @@ The media folder set is fixed at first publication. Changing it needs a new repo
 | Wrong version | Open **History**, choose **Restore…** and review the selection. This replaces all selected folders. Previous folders remain beside them as `RB-Backup-*`. Publish the restored version to make it current. |
 | Interrupted SSD copy | For a copy started in 0.2.2 or later, reconnect the original SSD on the same Mac with RB Sync open and DJ apps closed. See [SSD copy recovery](ARCHITECTURE.md#ssd-copy-recovery). |
 | Interrupted commit or other transfer | Keep both DJ apps closed. Reconnect the original volumes and choose **Status**. Recovery can roll back folder swaps. Check the result and retry separately. If recovery stops, keep every backup and the local state. [Recovery guide](ARCHITECTURE.md#recovery) |
+| Tracks not found | Open **Paths…**. Connect the named volume or use identical folder paths on both Macs. Otherwise relocate the tracks inside the DJ app. |
+| Folder cannot be replaced | Pull needs a local APFS folder inside a normal parent folder. A whole volume or a protected folder such as `~/Music` itself cannot be swapped. Choose a subfolder. |
 | Out of space | Check available space on both the Mac and the destination, including applicable quotas. A failed transfer can release space during cleanup. Leave RB-Backup folders and the local state intact. Run **Status** before retrying. |
 
 ## Project

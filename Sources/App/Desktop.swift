@@ -1475,7 +1475,7 @@ struct Dashboard: View {
         .buttonStyle(UtilityButton()).controlSize(.small).font(.system(size: 12))
         .foregroundColor(Graphite.text).accentColor(Graphite.amber)
         .background(Graphite.canvas).preferredColorScheme(.dark)
-        .frame(minWidth: 475, idealWidth: 540, minHeight: 400, idealHeight: 434)
+        .frame(minWidth: 510, idealWidth: 540, minHeight: 400, idealHeight: 434)
         .sheet(isPresented: $model.showRemoteSetup) { RemoteSetup(model: model) }
         .background(EmptyView().sheet(isPresented: $model.showPaths) { PathReportView(model: model) })
     }

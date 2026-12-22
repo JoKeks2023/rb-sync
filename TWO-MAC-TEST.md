@@ -31,17 +31,19 @@ Use disposable macOS accounts and synthetic libraries only. Keep the production 
 
 On a disposable SSD, test interrupted Publish and Pull separately with Sync on connect disabled. Start in 0.2.2 or later. Simulate an interruption during copying using synthetic data. Reconnect the original disk to the same Mac and check automatic resume with RB Sync open and again after restarting it. Confirm the previous HEAD or local setup stays intact until commit. Verify the final result. Record filesystem, allocation unit, logical bytes, file count and free space before and after each run. Repeat on APFS and exFAT. Never pull a cable on production storage.
 
-For 0.2.4, also exercise Pause, Continue, Stop and manual Resume after relaunch. Check that a stopped copy does not restart on remount. Test a publication lock and an interruption just before HEAD changes. Review Status on both Macs. Confirm that diagnostics contain no paths and that clearing the log works. Check idle sleep protection and the 90-second warning with a disposable slow device. Preserve all partials until both Macs are accounted for.
+Also exercise Pause, Continue, Stop and manual Resume after relaunch. Check that a stopped copy does not restart on remount. Test a publication lock and an interruption just before HEAD changes. Review Status on both Macs. Confirm that diagnostics contain no paths and that clearing the log works. Check idle sleep protection and the 90-second warning with a disposable slow device. Preserve all partials until both Macs are accounted for.
 
 For interruptions during final commit, keep the original paths and state, reconnect the original disk and use **Status**. Follow the [recovery guide](ARCHITECTURE.md#recovery). Do not remove locks or journals to force another run.
 
-## Absolute paths before launch — planned, not yet implemented
+## Absolute paths before launch
 
-- [ ] Use synthetic tracks on both Macs. Include a working reference, a missing track, a renamed volume, a different user home, spaces, accents and two files with the same basename. Keep a second copy with the same filename but a different checksum.
-- [ ] Compare the exact absolute library and media paths on A and B. Matching folder names and file hashes alone cannot establish that the database references resolve.
-- [ ] Validate the actual rekordbox track locations from a supported read-only database interface or a current rekordbox export. Distinguish an unavailable reference source from a successful check. Do not edit the database or silently relocate files.
-- [ ] With DJ apps closed, run the pre-launch check after sync and before opening the app, including the offline launcher. Report counts and actionable examples for missing tracks, unavailable volumes and path mismatches. Keep personal paths out of shared reports.
-- [ ] Reconnect the missing volume or correct the disposable paths, retry and confirm actual playback. Run synthetic regression tests through Xcode MCP.
+Implemented in 1.0.0 (7) and covered by synthetic tests: working, missing and renamed-volume references, a different user home, spaces, accents, equal basenames, unreadable files, damaged or outdated exports and timeouts. Still to do on two real Macs with disposable libraries:
+
+- [ ] Export the collection as `rekordbox.xml` into a synced media folder on A. Pull on B. Compare the counts under **Paths…** with the track count in rekordbox.
+- [ ] Use a different media path on B. Check that **Status** names the folder and **Paths…** lists the tracks. No private path may appear in Local diagnostics.
+- [ ] Start through all three launchers, online and offline. Try **Show Details**, expand each category, then **Open Anyway** with and without the suppression box, and **Cancel**. Check that the warning returns after another track goes missing.
+- [ ] Remove the export. The app must open and report **not verified**.
+- [ ] Reconnect the volume or correct the paths, check again and confirm actual playback.
 
 ## Previously exported USB device — hardware test pending
 
