@@ -37,7 +37,7 @@ For interruptions during final commit, keep the original paths and state, reconn
 
 ## Absolute paths before launch
 
-Implemented in 1.0.0 (7) and covered by synthetic tests: working, missing and renamed-volume references, a different user home, spaces, accents, equal basenames, unreadable files, damaged or outdated exports and timeouts. Still to do on two real Macs with disposable libraries:
+Implemented in 1.0.0 (7), not yet packaged, and covered by synthetic tests: working, missing and renamed-volume references, a different user home, spaces, accents, equal basenames, unreadable files, damaged or outdated exports and timeouts. Still to do on two real Macs with disposable libraries:
 
 - [ ] Export the collection as `rekordbox.xml` into a synced media folder on A. Pull on B. Compare the counts under **Paths…** with the track count in rekordbox.
 - [ ] Use a different media path on B. Check that **Status** names the folder and **Paths…** lists the tracks. No private path may appear in Local diagnostics.

@@ -1,11 +1,11 @@
 # RB Sync maintainer handoff
 
-Start here if taking over the local v1 work. The next proposed software task is pre-launch track path validation. See [CLAUDE.md](CLAUDE.md) for the starting points and constraints. Hardware validation of 0.2.4 is separate. The product goal is the same usable DJ setup on a gig Mac and a studio Mac, including rekordbox, Traktor Pro 3 and 4 and shared media. Communicate with the owner in German.
+Start here if taking over the local v1 work. Music path validation is implemented. The next step is packaging the release candidate, then hardware acceptance. See [CLAUDE.md](CLAUDE.md) for constraints. The product goal is the same usable DJ setup on a gig Mac and a studio Mac, including rekordbox, Traktor Pro 3 and 4 and shared media. Communicate with the owner in German.
 
 ## Find the right checkout first
 
 - The app lives on local branch `codex/v1-prep` in the linked worktree `.build/v1-prep` under the outer checkout. The outer checkout is a separate website branch with uncommitted changes. Leave it intact. Run `git worktree list`, then check `git status -sb` and `git log -5 --oneline` inside the app worktree. Do not clean the outer build directory. It contains the app worktree and private packages.
-- The latest tested app is **0.2.4 (6)** at `dca8fd1`. The resume feature landed in `376771c`, version 0.2.2 (4). `2ff0f48` is the 0.2.1 installer revision. Use `git show 2ff0f48:Sources/Core/Sync.swift` for comparison without switching branches. A fresh clone of JoKeks2023/rb-sync may lack this local work.
+- The latest tested source is **1.0.0 (7)** at `36021f0`, Debug build only. `d865967` contains the path check and transfer hardening. The latest packaged app is **0.2.4 (6)** at `dca8fd1`. `2ff0f48` is the 0.2.1 installer revision. Use `git show <revision>:<file>` for comparison without switching branches. A fresh clone of JoKeks2023/rb-sync may lack this local work.
 - Local v1 preparation only. Do not push, merge, publish a release, replace an installation or distribute a development-signed build by default. Windows is deferred. Keep macOS 12 as the deployment target, with macOS 13.7.7 and 27 as priority systems.
 - Before **every** commit, push or merge follow [CONTRIBUTING](CONTRIBUTING.md). Check the diff, staged files, author and committer aliases, GitHub noreply addresses, binaries and history being shared. Run `git diff --cached --check` and `.githooks/check`. Keep personal paths, disk labels, hostnames, raw logs, credentials, signing identities and libraries out of Git.
 
@@ -20,19 +20,34 @@ The other Mac ran **0.2.1**, selected **Sync** with an exFAT SSD, saw a disk-ful
 - The 0.2.3 (5) source adds VolumeLayout, phase-specific WriteContext diagnostics and tests in SyncTests.swift. The allocation unit is measured separately for each destination. A resumed copy credits allocated blocks. Review [space accounting](ARCHITECTURE.md#recovery) and check the test status below before handing out a build.
 - Compare estimates with actual disk usage on disposable exFAT and APFS volumes, including many small files, metadata and partial copies. Do not induce a disk-full condition on a working volume. Do not assume the 0.2.1 root cause is known.
 
+### exFAT finding
+
+Separate from the 0.2.1 space error: on a synthetic exFAT image, exclusive rename and atomic swap returned ENOTSUP. Versions 0.2.2 to 0.2.4 finalize an SSD publication with an exclusive rename, so publishing to exFAT should fail after the full copy. This follows from the system call result and was not reproduced with the app. 1.0.0 (7) falls back to an ordinary rename after checking that the target is absent. Only simulated tests cover the fallback. The 0.2.1 error remains unexplained.
+
 ## Build and verification constraints
 
 Use **only Xcode MCP** for builds and tests. Reuse an existing connection and workspace to avoid repeated permission prompts. List workspaces, select the app worktree's `RBSync.xcodeproj`, shared scheme `RBSync`, destination My Mac. Use `BuildProject` and `RunAllTests` with that workspace ID. If MCP is unavailable, report the blocker. No xcodebuild, SwiftPM or CLI test harness fallback. The general contributor instructions describe other workflows.
 
 Use synthetic data in isolated temporary directories only. Never inspect, modify or disconnect production media, run a live sync, or launch real DJ apps against user libraries. For SMB testing use only the explicitly approved codex test folder and a unique subfolder. Hardware tests require disposable devices and coordination with the owner.
 
-**0.2.4 build verified.** Xcode MCP built the shared scheme. New synthetic tests cover allocation rounding and overflow, exFAT preflight, local state recovery and nested quota versus local write failures.
+Do not create or mount disk images without a new approval. The owner declined them on 2026-12-22. Six tests are therefore opt-in through `RB_DISK_IMAGE_TESTS=1` and skipped by default.
 
-Version 0.2.4 retains the SSD publish request until commit, verifies drive identity periodically and checks the write reserve. See [transfer controls](README.md#transfer-controls) and [SSD recovery](ARCHITECTURE.md#ssd-copy-recovery). Check pause, manual stop, reconnect, idle sleep, stall warnings and local diagnostics on disposable hardware. The app deliberately leaves partial files alone. After journal recovery use Status and explicitly resume if offered. The exFAT regression test needed direct directory enumeration because Foundation omitted an unexpected companion file.
+Running the shared scheme uses the isolated profile `RB_SYNC_PROFILE=Development`. Keep that variable. Without it a development build opens the owner's real preferences and could sync real libraries. Set synthetic paths in the profile and point `app-rekordbox` to a stand-in app whose name contains rekordbox.
 
-Last run at the tested revision passed **62/62** XCTest cases via Xcode MCP. The resume tests simulate detachment, corrupted blocks, remount, interrupted pull, first publish, confirmed import and concurrent HEAD changes. They exercise the core directly. Hardware disconnects, GUI mount notifications, power loss and real exFAT behavior remain unverified.
+**Last run:** 92 tests, 86 passed, 0 failed, 6 skipped, Xcode MCP, 1.0.0 (7). The tests exercise the core directly. The app was also run with synthetic data, see [V1.md](V1.md). Not exercised by hand: **Open Anyway**, **Cancel**, the suppression box, expanded categories, offline launch and the Traktor launchers with the new check. Hardware disconnects, GUI mount notifications, power loss and real exFAT behavior remain unverified.
 
-Private archive relative to this worktree: `../RB-Sync-Installer-0.2.4.zip`. SHA-256 `6a290f4455d1a302265c1f0528133024aeb3fcd69e0f81d61ebe18dea3b1e933`. Installer, app and three launchers verified for arm64 and x86_64, Apple Development signed, minimum macOS 12, no notarization. The committed project uses local ad hoc signing. Keep any distribution configuration outside committed changes.
+SSD behavior is described under [transfer controls](README.md#transfer-controls) and [SSD recovery](ARCHITECTURE.md#ssd-copy-recovery). The app deliberately leaves partial files alone. After journal recovery use Status and explicitly resume if offered.
+
+### Build the release candidate
+
+**Open.** On 2026-12-22 the first Release build through Xcode MCP was reported as cancelled by a user interaction after 0.1 seconds. The project file had just been edited, so a reload may also explain it. The owner was asked and chose not to build. Get approval before trying again.
+
+1. Start from a clean tree. Temporarily set the scheme's LaunchAction to Release. For local signing, temporarily set the identity and team in the project's Release configuration. Use the certificate that signed the 0.2.4 package. Never commit either change.
+2. Build with `BuildProject`. Release does not set ONLY_ACTIVE_ARCH, and ARCHS resolves to arm64 and x86_64. Confirm the result with `lipo -archs` for the installer, the app, all three launchers and rb-sync.
+3. Check the signatures, minimum macOS 12, version 1.0.0 (7) and embedded personal paths with `strings`. Package with ditto next to the older archives, record the SHA-256 here, then revert the temporary changes.
+4. Launch the packaged app only in an isolated profile. Installing it needs a separate approval.
+
+The previous private archive is `../RB-Sync-Installer-0.2.4.zip`. SHA-256 `6a290f4455d1a302265c1f0528133024aeb3fcd69e0f81d61ebe18dea3b1e933`. Apple Development signed, not notarized. Public distribution needs a Developer ID Application certificate and notarization, both missing.
 
 ## Code map and remaining v1 work
 
@@ -41,8 +56,11 @@ Private archive relative to this worktree: `../RB-Sync-Installer-0.2.4.zip`. SHA
 | Snapshot protocol, publication locks, SHA-256, restore and recovery | [Sync.swift](Sources/Core/Sync.swift) and [architecture](ARCHITECTURE.md) |
 | SSD identity, block comparison and staging | [ExternalSSD.swift](Sources/Core/ExternalSSD.swift) and [SSD recovery](ARCHITECTURE.md#ssd-copy-recovery) |
 | SwiftUI, menu bar, mount events, scheduled publication and launch | [Desktop.swift](Sources/App/Desktop.swift), [DockTarget.swift](Sources/Core/DockTarget.swift) |
+| Music path check and report | [TrackPaths.swift](Sources/Core/TrackPaths.swift), [PathReport.swift](Sources/App/PathReport.swift), [TrackPathTests.swift](Tests/TrackPathTests.swift) |
+| Flushes, clones, exFAT rename fallback | [LocalVolume.swift](Sources/Core/LocalVolume.swift), [VolumeTests.swift](Tests/VolumeTests.swift) |
+| Development profile | [Profile.swift](Sources/App/Profile.swift) |
 | Progress and launch cache | [TransferProgress.swift](Sources/Core/TransferProgress.swift), [QuickScan.swift](Sources/Core/QuickScan.swift) |
 | Storage | [Storage.swift](Sources/Core/Storage.swift), [SMB.swift](Sources/Core/SMB.swift), [Rclone.swift](Sources/Core/Rclone.swift), [DriveAPI.swift](Sources/Core/DriveAPI.swift), [CloudLogin.swift](Sources/Core/CloudLogin.swift) |
 | Installer and tests | [Installation.swift](Sources/Core/Installation.swift), [installation guide](INSTALLATION.md), [SyncTests.swift](Tests/SyncTests.swift) |
 
-Read [V1.md](V1.md) and [TWO-MAC-TEST.md](TWO-MAC-TEST.md) before release work. Absolute music path checks including actual rekordbox references are outstanding. A matching tree alone cannot establish that tracks resolve. Test an already exported disposable USB on the other Mac for Sync Manager recognition and incremental updates. Real SMB faults, independent Mac compatibility, cloud authentication and distribution validation remain open. Treat [spec.md](spec.md) as the original design brief. The code and tested revision define current behavior.
+Read [V1.md](V1.md) and [TWO-MAC-TEST.md](TWO-MAC-TEST.md) before release work. The path check reads a rekordbox XML export because the rekordbox database is encrypted. It is only as current as that export and does not prove playback. Test an already exported disposable USB on the other Mac for Sync Manager recognition and incremental updates. Real SMB faults, independent Mac compatibility, cloud authentication and distribution validation remain open. Treat [spec.md](spec.md) as the original design brief. The code and tested revision define current behavior.
