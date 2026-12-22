@@ -10,7 +10,7 @@ Antworte auf Deutsch. Lies zuerst `handoff.md`, `V1.md` und `TWO-MAC-TEST.md`. P
 - Vor jedem Commit, Push und Merge die Privacy-Prüfungen in `CONTRIBUTING.md` durchführen, einschließlich `.githooks/check`, Prüfung der gestagten Änderungen und GitHub-Noreply-Identität. Keine privaten Pfade, Medien, Logs, Signaturen oder Zugangsdaten ins Repo.
 - Aktuell lokale v1-Vorbereitung. Keine Veröffentlichung, kein Push oder Merge, keine Installation ohne neuen Auftrag. Änderungen an fremden Dateien erhalten.
 
-- Keine Disk-Images anlegen oder mounten und keinen Release-Build starten, solange der Nutzer das nicht neu freigibt (beides am 22.12.2026 abgelehnt).
+- Keinen Release-Build starten, solange der Nutzer das nicht neu freigibt (am 22.12.2026 abgelehnt). Kleine temporäre Disk-Images für die Tests sind seit dem 22.12.2026 erlaubt. Danach aushängen und löschen.
 - App nur über das geteilte Scheme starten. Es setzt `RB_SYNC_PROFILE=Development`. Ohne diese Variable öffnet die App das echte Setup.
 
 ## Nächster vorgeschlagener Entwicklungsauftrag
@@ -21,4 +21,4 @@ Die Musikpfadprüfung ist umgesetzt. Sofern der Nutzer keine andere Priorität s
 2. Die offenen Handtests der Pfadprüfung aus `TWO-MAC-TEST.md` mit synthetischen Daten durchführen.
 3. Hardwaretests aus `V1.md` mit dem Nutzer koordinieren.
 
-Der letzte geprüfte Quellstand ist 1.0.0 (7), Commit `73d7fc1`: 95 Tests, 89 bestanden, 6 übersprungen (Disk-Images). Ein installierbares 1.0.0-Paket existiert nicht, das letzte Paket ist 0.2.4 (6). Die exFAT-Korrektur ist nur simuliert geprüft. Der gemeldete exFAT-Platzfehler aus 0.2.1, der Zwei-Mac-Test und das inkrementelle USB-Update im rekordbox Sync Manager sind offen. Nicht als erfolgreich getestet ausgeben.
+Der letzte geprüfte Quellstand ist 1.0.0 (7), Commit `65af10d`: 95 Tests, 94 bestanden, 1 übersprungen (braucht eine echte externe SSD). Ein installierbares 1.0.0-Paket existiert nicht, das letzte Paket ist 0.2.4 (6). Die exFAT-Korrektur ist auf einem Disk-Image geprüft, nicht auf einer echten SSD. Der gemeldete exFAT-Platzfehler aus 0.2.1, der Zwei-Mac-Test und das inkrementelle USB-Update im rekordbox Sync Manager sind offen. Nicht als erfolgreich getestet ausgeben.
