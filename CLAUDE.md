@@ -21,4 +21,4 @@ Die Musikpfadprüfung ist umgesetzt. Sofern der Nutzer keine andere Priorität s
 2. Die offenen Handtests der Pfadprüfung aus `TWO-MAC-TEST.md` mit synthetischen Daten durchführen.
 3. Hardwaretests aus `V1.md` mit dem Nutzer koordinieren.
 
-Der letzte geprüfte Quellstand ist 1.0.0 (7), Commit `36021f0`: 92 Tests, 86 bestanden, 6 übersprungen (Disk-Images). Ein installierbares 1.0.0-Paket existiert nicht, das letzte Paket ist 0.2.4 (6). Die exFAT-Korrektur ist nur simuliert geprüft. Der gemeldete exFAT-Platzfehler aus 0.2.1, der Zwei-Mac-Test und das inkrementelle USB-Update im rekordbox Sync Manager sind offen. Nicht als erfolgreich getestet ausgeben.
+Der letzte geprüfte Quellstand ist 1.0.0 (7), Commit `73d7fc1`: 95 Tests, 89 bestanden, 6 übersprungen (Disk-Images). Ein installierbares 1.0.0-Paket existiert nicht, das letzte Paket ist 0.2.4 (6). Die exFAT-Korrektur ist nur simuliert geprüft. Der gemeldete exFAT-Platzfehler aus 0.2.1, der Zwei-Mac-Test und das inkrementelle USB-Update im rekordbox Sync Manager sind offen. Nicht als erfolgreich getestet ausgeben.

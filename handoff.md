@@ -1,11 +1,11 @@
 # RB Sync maintainer handoff
 
-Start here if taking over the local v1 work. Music path validation is implemented. The next step is packaging the release candidate, then hardware acceptance. See [CLAUDE.md](CLAUDE.md) for constraints. The product goal is the same usable DJ setup on a gig Mac and a studio Mac, including rekordbox, Traktor Pro 3 and 4 and shared media. Communicate with the owner in German.
+Start here if taking over the local v1 work. Music path validation is implemented. No known code task is left that can be finished without a Release build, disk images or hardware. The next step is packaging the release candidate, then hardware acceptance. Release notes are drafted in [RELEASE-NOTES.md](RELEASE-NOTES.md). See [CLAUDE.md](CLAUDE.md) for constraints. The product goal is the same usable DJ setup on a gig Mac and a studio Mac, including rekordbox, Traktor Pro 3 and 4 and shared media. Communicate with the owner in German.
 
 ## Find the right checkout first
 
 - The app lives on local branch `codex/v1-prep` in the linked worktree `.build/v1-prep` under the outer checkout. The outer checkout is a separate website branch with uncommitted changes. Leave it intact. Run `git worktree list`, then check `git status -sb` and `git log -5 --oneline` inside the app worktree. Do not clean the outer build directory. It contains the app worktree and private packages.
-- The latest tested source is **1.0.0 (7)** at `36021f0`, Debug build only. `d865967` contains the path check and transfer hardening. The latest packaged app is **0.2.4 (6)** at `dca8fd1`. `2ff0f48` is the 0.2.1 installer revision. Use `git show <revision>:<file>` for comparison without switching branches. A fresh clone of JoKeks2023/rb-sync may lack this local work.
+- The latest tested source is **1.0.0 (7)** at `73d7fc1`, Debug build only. `d865967` contains the path check and transfer hardening. The latest packaged app is **0.2.4 (6)** at `dca8fd1`. `2ff0f48` is the 0.2.1 installer revision. Use `git show <revision>:<file>` for comparison without switching branches. A fresh clone of JoKeks2023/rb-sync may lack this local work.
 - Local v1 preparation only. Do not push, merge, publish a release, replace an installation or distribute a development-signed build by default. Windows is deferred. Keep macOS 12 as the deployment target, with macOS 13.7.7 and 27 as priority systems.
 - Before **every** commit, push or merge follow [CONTRIBUTING](CONTRIBUTING.md). Check the diff, staged files, author and committer aliases, GitHub noreply addresses, binaries and history being shared. Run `git diff --cached --check` and `.githooks/check`. Keep personal paths, disk labels, hostnames, raw logs, credentials, signing identities and libraries out of Git.
 
@@ -34,7 +34,7 @@ Do not create or mount disk images without a new approval. The owner declined th
 
 Running the shared scheme uses the isolated profile `RB_SYNC_PROFILE=Development`. Keep that variable. Without it a development build opens the owner's real preferences and could sync real libraries. Set synthetic paths in the profile and point `app-rekordbox` to a stand-in app whose name contains rekordbox.
 
-**Last run:** 92 tests, 86 passed, 0 failed, 6 skipped, Xcode MCP, 1.0.0 (7). The tests exercise the core directly. The app was also run with synthetic data, see [V1.md](V1.md). Not exercised by hand: **Open Anyway**, **Cancel**, the suppression box, expanded categories, offline launch and the Traktor launchers with the new check. Hardware disconnects, GUI mount notifications, power loss and real exFAT behavior remain unverified.
+**Last run:** 95 tests, 89 passed, 0 failed, 6 skipped, Xcode MCP, 1.0.0 (7). The tests exercise the core directly. The app was also run with synthetic data, see [V1.md](V1.md). Not exercised by hand: **Open Anyway**, **Cancel**, the suppression box, expanded categories, offline launch and the Traktor launchers with the new check. Hardware disconnects, GUI mount notifications, power loss and real exFAT behavior remain unverified.
 
 SSD behavior is described under [transfer controls](README.md#transfer-controls) and [SSD recovery](ARCHITECTURE.md#ssd-copy-recovery). The app deliberately leaves partial files alone. After journal recovery use Status and explicitly resume if offered.
 
