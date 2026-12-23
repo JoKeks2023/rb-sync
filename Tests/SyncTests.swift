@@ -171,7 +171,7 @@ extension SyncTests {
 }
 
 extension SyncTests {
-    private func fixture(_ body: (Sync, Sync) throws -> Void) throws {
+    func fixture(_ body: (Sync, Sync) throws -> Void) throws {
         let root = fm.temporaryDirectory.child(UUID().uuidString)
         try root.make()
         defer { try? fm.removeItem(at: root) }
@@ -194,17 +194,17 @@ extension SyncTests {
         try body(a, b)
     }
 
-    private func writeVersion(_ device: Sync, _ version: UInt8) throws {
+    func writeVersion(_ device: Sync, _ version: UInt8) throws {
         try Data([version]).write(to: device.local.child("master.db"))
         try Data([version]).write(to: device.media[0].child("song.wav"))
     }
 
-    private func assertVersion(_ device: Sync, _ version: UInt8) throws {
+    func assertVersion(_ device: Sync, _ version: UInt8) throws {
         XCTAssertEqual(try Data(contentsOf: device.local.child("master.db")), Data([version]))
         XCTAssertEqual(try Data(contentsOf: device.media[0].child("song.wav")), Data([version]))
     }
 
-    private func expectRecovery(_ device: Sync, command: String = "status") {
+    func expectRecovery(_ device: Sync, command: String = "status") {
         XCTAssertThrowsError(try device.execute([command])) { error in
             XCTAssertEqual((error as? Failure)?.code, 6, String(describing: error))
         }
@@ -262,6 +262,95 @@ extension SyncTests {
                 try b.execute(["pull"])
                 try assertVersion(b, 2)
             }
+        }
+    }
+
+    func testAllocationRoundingAndOverflow() throws {
+        let volume = VolumeLayout(unit: 131072, exFAT: true)
+        var files = Tree()
+        for i in 0..<5000 {
+            files["/track-\(i)"] = Entry(mode: 420, size: 1, hash: "test")
+        }
+        XCTAssertEqual(try volume.cost(files), 5000 * (131072 + 4096))
+        files = ["/exact": Entry(mode: 420, size: 131072, hash: "a"),
+                 "/extra": Entry(mode: 420, size: 131073, hash: "b"),
+                 "/empty": Entry(mode: 420, size: 0, hash: "c"),
+                 "": Entry(mode: 493, size: 0, hash: nil)]
+        XCTAssertEqual(try volume.cost(files), 4 * (131072 + 4096))
+        files["/overflow"] = Entry(mode: 420, size: UInt64.max, hash: "d")
+        XCTAssertThrowsError(try volume.cost(files))
+        XCTAssertGreaterThan(try VolumeLayout.read(fm.temporaryDirectory).unit, 0)
+    }
+
+    func testExFATPreflightStopsBeforeWriting() throws {
+        try fixture { gig, _ in
+            var a = gig
+            let disk = ExternalSSD(volume: UUID(), path: [], repository: try a.repo.child("repository.json").read())
+            let old: UUID = try a.repo.child("HEAD.json").read()
+            a.layout = { _ in VolumeLayout(unit: 131072, exFAT: true) }
+            a.capacity = { _ in 16 * 1024 * 1024 + 128 * 1024 }
+            XCTAssertThrowsError(try disk.transfer(a, ["push"], folder: a.repo)) { error in
+                let message = (error as? Failure)?.message ?? ""
+                XCTAssertTrue(message.contains("External SSD · exFAT"), message)
+                XCTAssertTrue(message.contains("available"))
+                XCTAssertFalse(message.contains(gig.repo.path))
+            }
+            XCTAssertFalse(ExternalSSD.interrupted(a.state))
+            XCTAssertEqual(try a.repo.child("HEAD.json").read() as UUID, old)
+        }
+    }
+
+    func testSSDStateWriteAndRecoveryDiagnostic() throws {
+        try fixture { gig, studio in
+            try gig.execute(["push"])
+            var b = studio
+            b.checkpoint = { if $0 == "beforeState" {
+                throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError)
+            } }
+            XCTAssertThrowsError(try b.execute(["pull"])) { error in
+                let message = (error as? Failure)?.message ?? ""
+                for part in ["Saving local state", "Cocoa", "Status"] {
+                    XCTAssertTrue(message.contains(part), message)
+                }
+            }
+            expectRecovery(studio)
+            try assertVersion(studio, 1)
+        }
+    }
+
+    func testNestedQuotaAndLocalSpaceDiagnostics() throws {
+        try fixture { gig, studio in
+            let disk = ExternalSSD(volume: UUID(), path: [], repository: try gig.repo.child("repository.json").read())
+            let head = gig.repo.child("HEAD.json")
+            let old: UUID = try head.read()
+            var a = gig
+            a.checkpoint = { point in
+                if point == "ssdBlockWritten" {
+                    let quota = NSError(domain: NSPOSIXErrorDomain, code: Int(EDQUOT))
+                    throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError,
+                                  userInfo: [NSUnderlyingErrorKey: quota, NSFilePathErrorKey: gig.repo.path])
+                }
+            }
+            XCTAssertThrowsError(try disk.transfer(a, ["push"], folder: a.repo)) { error in
+                let message = (error as? Failure)?.message ?? ""
+                for part in ["External SSD", "file #1", "EDQUOT", "free at recheck"] {
+                    XCTAssertTrue(message.contains(part), message)
+                }
+                XCTAssertFalse(message.contains(gig.repo.path))
+            }
+            XCTAssertEqual(try head.read() as UUID, old)
+            try disk.transfer(gig, ["resumeSSD"], folder: gig.repo)
+            var b = studio
+            b.checkpoint = { if $0 == "ssdBlockWritten" { throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)) } }
+            XCTAssertThrowsError(try disk.transfer(b, ["pull"], folder: b.repo)) { error in
+                let message = (error as? Failure)?.message ?? ""
+                XCTAssertTrue(message.contains("Local staging"), message)
+                XCTAssertTrue(message.contains("ENOSPC"), message)
+                XCTAssertFalse(message.contains("External SSD"))
+            }
+            try assertVersion(studio, 1)
+            try disk.transfer(studio, ["resumeSSD"], folder: studio.repo)
+            try disk.transfer(studio, ["verify"], folder: studio.repo)
         }
     }
 
@@ -368,7 +457,8 @@ extension SyncTests {
         try fixture { a, _ in
             var limited = a
             // Either copy fits on its own. Both together exceed one filesystem's budget.
-            limited.capacity = { _ in 16 * 1024 * 1024 + 26000 }
+            limited.layout = { _ in VolumeLayout(unit: 4096, exFAT: false) }
+            limited.capacity = { _ in 16 * 1024 * 1024 + 46000 }
             XCTAssertThrowsError(try limited.execute(["push"])) {
                 XCTAssertEqual(($0 as? Failure)?.code, 5)
             }
@@ -938,6 +1028,103 @@ extension SyncTests {
 }
 
 extension SyncTests {
+    func testSSDResumeFirstPublishAndConfirmedRestore() throws {
+        try fixture { gig, studio in
+            let folder = gig.repo.deletingLastPathComponent().child("SSD")
+            try folder.make()
+            let disk = ExternalSSD(volume: UUID(), path: ["SSD"], repository: UUID())
+            try Sync.initializeRepository(folder, identifier: disk.repository)
+            func endpoint(_ source: Sync) -> Sync {
+                Sync(repo: source.repo, local: source.local, state: source.state.child(disk.directory),
+                     media: source.media, report: { _ in }, check: {})
+            }
+            var a = endpoint(gig), b = endpoint(studio)
+            a.checkpoint = { if $0 == "ssdBlockWritten" { throw Failure("Simulated unplug") } }
+            XCTAssertThrowsError(try disk.transfer(a, ["push"], folder: folder))
+            let head = folder.child("HEAD.json")
+            XCTAssertNil(try head.read() as UUID?)
+            try disk.transfer(endpoint(gig), ["onMount"], folder: folder)
+            let first: UUID = try head.read()
+            b.checkpoint = a.checkpoint
+            XCTAssertThrowsError(try disk.transfer(b, ["restore", first.uuidString], folder: folder))
+            XCTAssertTrue(ExternalSSD.interrupted(b.state))
+            try assertVersion(studio, 1)
+            try disk.transfer(endpoint(studio), ["onMount"], folder: folder)
+            try assertVersion(studio, 2)
+            try writeVersion(studio, 3)
+            XCTAssertThrowsError(try disk.transfer(b, ["push"], folder: folder))
+            try writeVersion(gig, 4)
+            try disk.transfer(endpoint(gig), ["push"], folder: folder)
+            XCTAssertThrowsError(try disk.transfer(endpoint(studio), ["onMount"], folder: folder))
+            try assertVersion(studio, 3)
+            try disk.transfer(endpoint(studio), ["forgetSSD"], folder: folder)
+            XCTAssertFalse(ExternalSSD.interrupted(b.state))
+            try disk.transfer(endpoint(gig), ["verify"], folder: folder)
+        }
+    }
+
+    func testSSDResumeDeltaAndPullAfterDisconnect() throws {
+        try fixture { gig, studio in
+            let repo = gig.repo
+            let disk = ExternalSSD(volume: UUID(), path: [], repository: try repo.child("repository.json").read())
+            let head: UUID = try repo.child("HEAD.json").read()
+            let bytes = Data(repeating: 42, count: 4 * 1024 * 1024 + 17)
+            let song = gig.media[0].child("song.wav")
+            try bytes.write(to: song)
+            try Data([1]).write(to: gig.local.child("master.db"))
+            let remounted = repo.deletingLastPathComponent().child("Reconnected")
+            var writer = gig, blocks = 0
+            writer.checkpoint = { event in
+                if event == "ssdBlockWritten" {
+                    blocks += 1
+                    if blocks == 3 {
+                        try fm.moveItem(at: repo, to: remounted)
+                        throw Failure("Simulated unplug")
+                    }
+                }
+            }
+            XCTAssertThrowsError(try disk.transfer(writer, ["push"], folder: repo))
+            XCTAssertEqual(blocks, 3)
+            XCTAssertEqual(try remounted.child("HEAD.json").read() as UUID, head)
+            let job: SSDJob = try gig.state.child("ssd-transfer.json").read()
+            let partial = remounted.child(".RB-Partial-" + job.snapshot.uuidString).child("media/Tracks/song.wav")
+            let handle = try FileHandle(forWritingTo: partial)
+            try handle.write(contentsOf: Data([0]))
+            try handle.close()
+            let wrong = ExternalSSD(volume: UUID(), path: [], repository: disk.repository)
+            XCTAssertThrowsError(try wrong.transfer(gig, ["onMount"], folder: remounted))
+            try Data([3]).write(to: song)
+            XCTAssertThrowsError(try disk.transfer(gig, ["onMount"], folder: remounted))
+            try bytes.write(to: song)
+            var resumed = gig, reused = 0, written = 0
+            resumed.checkpoint = { event in
+                if event == "ssdBlockReused" { reused += 1 }
+                if event == "ssdBlockWritten" { written += 1 }
+            }
+            try disk.transfer(resumed, ["onMount"], folder: remounted)
+            XCTAssertEqual(reused, 2)
+            XCTAssertEqual(written, 3)
+            XCTAssertFalse(ExternalSSD.interrupted(gig.state))
+            var reader = studio
+            blocks = 0
+            reader.checkpoint = { event in
+                if event == "ssdBlockWritten" {
+                    blocks += 1
+                    if blocks == 2 { throw Failure("Simulated power loss") }
+                }
+            }
+            XCTAssertThrowsError(try disk.transfer(reader, ["pull"], folder: remounted))
+            try assertVersion(studio, 1)
+            reader.checkpoint = resumed.checkpoint
+            reused = 0
+            try disk.transfer(reader, ["onMount"], folder: remounted)
+            XCTAssertEqual(reused, 2)
+            XCTAssertEqual(try Data(contentsOf: studio.media[0].child("song.wav")), bytes)
+            XCTAssertFalse(ExternalSSD.interrupted(studio.state))
+            try disk.transfer(studio, ["verify"], folder: remounted)
+        }
+    }
+
     func testSSDIdentityAndRemount() throws {
         try fixture { a, _ in
             let root = a.repo.deletingLastPathComponent()
@@ -983,7 +1170,12 @@ extension SyncTests {
                 let name = url.lastPathComponent.hasSuffix("-0") ? "song.wav" : "master.db"
                 XCTAssertEqual(try Data(contentsOf: url.child(name)), Data([1]))
             }
-            try ssd.transfer(b, ["verify"], folder: folder)
+            var output = ""
+            var reporting = b
+            reporting.report = { output = $0 }
+            try ssd.transfer(reporting, ["verify"], folder: folder)
+            XCTAssertTrue(output.contains("local + SSD verified"), output)
+            XCTAssertFalse(output.contains("NAS"), output)
             try writeVersion(studio, 3)
             try ssd.transfer(b, ["onMount"], folder: folder)
             try ssd.transfer(a, ["onMount"], folder: folder)
@@ -1026,6 +1218,426 @@ extension SyncTests {
             let head: UUID? = try folder.child("HEAD.json").read()
             XCTAssertNil(head)
             XCTAssertTrue(try fm.contentsOfDirectory(atPath: folder.child("snapshots").path).isEmpty)
+        }
+    }
+}
+
+extension SyncTests {
+    func testProgressThroughSSDCopyAndPull() throws {
+        let temp = fm.temporaryDirectory.child(UUID().uuidString)
+        try temp.make()
+        defer { try? fm.removeItem(at: temp) }
+        let folder = temp.child("Repository")
+        try folder.make()
+        var a = Sync(repo: folder, local: temp.child("A"), state: temp.child("sa"), check: {})
+        try a.execute(["init"])
+        try a.local.make()
+        try a.local.child("Subfolder").make()
+        let bytes = Data(repeating: 3, count: 3500000)
+        try bytes.write(to: a.local.child("Subfolder/song"))
+        try Data([1]).write(to: a.local.child("master.db"))
+        var events = [TransferProgress]()
+        a.progress = { events.append($0) }
+        a.directSSD = true
+        try a.execute(["push"])
+        for phase in ["Calculating local SHA-256 checksums", "Copying to SSD", "Verifying SSD checksums", "Rechecking source checksums"] {
+            let item = try XCTUnwrap(events.last(where: { $0.phase == phase }), phase)
+            XCTAssertEqual(item.files, 2, phase)
+            XCTAssertEqual(item.bytes, 3500001, phase)
+            XCTAssertEqual(item.fraction, 1, phase)
+        }
+        var b = Sync(repo: folder, local: temp.child("B"), state: temp.child("sb"), check: {})
+        b.progress = a.progress
+        try b.execute(["pull"])
+        XCTAssertEqual(try Data(contentsOf: b.local.child("Subfolder/song")), bytes)
+        try b.execute(["verify"])
+        try Data([9]).write(to: a.local.child("master.db"))
+        try a.execute(["push"])
+        try b.execute(["pull"])
+        XCTAssertEqual(try Data(contentsOf: b.local.child("master.db")), Data([9]))
+    }
+}
+
+extension SyncTests {
+    func testMeterTimeAndCache() throws {
+        var clock = 0.0
+        var output = [TransferProgress]()
+        let meter = TransferMeter(sink: { output.append($0) }, now: { clock })
+        let entry = Entry(mode: 0o600, size: 400, hash: "test")
+        meter.begin("Check", tree: ["a": entry, "b": entry])
+        XCTAssertNil(output.last?.remaining)
+        meter.file(cachedSize: 400)
+        clock = 2
+        meter.add(100)
+        let partial = try XCTUnwrap(output.last)
+        XCTAssertEqual(partial.fraction, 0.625)
+        XCTAssertEqual(partial.remaining, 6)
+        XCTAssertEqual(partial.bytesPerSecond, 50)
+        XCTAssertEqual(partial.cached, 1)
+        meter.add(300)
+        meter.file()
+        XCTAssertEqual(output.last?.fraction, 1)
+        XCTAssertNil(output.last?.remaining)
+        meter.begin("Empty", tree: ["empty": Entry(mode: 0o600, size: 0, hash: "test")])
+        XCTAssertEqual(output.last?.fraction, 0)
+        meter.file()
+        XCTAssertEqual(output.last?.fraction, 1)
+    }
+}
+
+extension SyncTests {
+    func memoryBytes() throws -> UInt64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { throw Failure("Cannot read test memory usage") }
+        return info.phys_footprint
+    }
+
+    func testBoundedHashMemory() throws {
+        let root = fm.temporaryDirectory.child(UUID().uuidString)
+        try root.make()
+        defer { try? fm.removeItem(at: root) }
+        let engine = Sync(repo: root, local: root, state: root, check: {})
+        for i in 0..<16 {
+            let path = root.child("Synthetic-\(i)")
+            try Data([UInt8(i)]).write(to: path)
+            let file = try FileHandle(forWritingTo: path)
+            try file.truncate(atOffset: 8 * 1024 * 1024)
+            try file.close()
+        }
+        let start = try memoryBytes()
+        let tree = try engine.scan(root)
+        let end = try memoryBytes()
+        print("HASH_FOOTPRINT", start, end)
+        XCTAssertEqual(tree.count, 17)
+        XCTAssertLessThan(end, start + 64 * 1024 * 1024)
+    }
+}
+
+extension SyncTests {
+    func testLargeHashAndCopyFootprint() throws {
+        let temp = fm.temporaryDirectory.child(UUID().uuidString)
+        try temp.make()
+        defer { try? fm.removeItem(at: temp) }
+        let source = temp.child("source"), repository = temp.child("disk")
+        try source.make()
+        try repository.make()
+        var a = Sync(repo: repository, local: source, state: temp.child("A"), report: { _ in }, check: {})
+        try a.execute(["init"])
+        a.directSSD = true
+        var peak: UInt64 = 0
+        let sample: (TransferProgress) -> Void = { _ in peak = max(peak, (try? self.memoryBytes()) ?? 0) }
+        a.progress = sample
+        func synthetic(_ target: URL, _ length: UInt64) throws {
+            try Data([1]).write(to: target)
+            let file = try FileHandle(forWritingTo: target)
+            try file.truncate(atOffset: length)
+            try file.close()
+        }
+        for i in 0..<32 { try synthetic(source.child("item-\(i)"), 16 * 1024 * 1024) }
+        let start = try memoryBytes()
+        try a.execute(["push"])
+        var b = Sync(repo: repository, local: temp.child("target"), state: temp.child("B"), report: { _ in }, check: {})
+        b.directSSD = true
+        b.progress = sample
+        try b.execute(["pull"])
+        try b.execute(["verify"])
+        print("COPY_MEMORY", start, peak, try memoryBytes())
+        XCTAssertLessThan(peak, start + 128 * 1024 * 1024)
+        let large = temp.child("large")
+        try large.make()
+        for i in 0..<352 { try synthetic(large.child("track-\(i)"), 128 * 1024 * 1024) }
+        let meter = TransferMeter(sink: sample)
+        peak = 0
+        let before = try memoryBytes()
+        try meter.inventory([large])
+        let files = try a.scan(large, pass: QuickScan(), meter: meter)
+        print("LARGE_MEMORY", before, peak, try memoryBytes(), files.count)
+        XCTAssertLessThan(peak, before + 64 * 1024 * 1024)
+        XCTAssertEqual(files.count, 353)
+    }
+}
+
+extension SyncTests {
+    func testInstallerDockSelection() throws {
+        let folder = fm.temporaryDirectory.child("Applications/RB Sync")
+        let current: [Installation.Tile] = [["tile-type": "spacer-tile"]]
+        let wanted = Set(Installation.products.prefix(2).map { $0.identifier })
+        let first = Installation.dockItems(current, selected: wanted, folder: folder)
+        XCTAssertEqual(first.count, 3)
+        let second = Installation.dockItems(first + [first[1]], selected: wanted, folder: folder)
+        XCTAssertTrue((first as NSArray).isEqual(to: second))
+        let moved = Installation.dockItems(second, selected: wanted, folder: folder.child("new"))
+        let data = try XCTUnwrap(moved[2]["tile-data"] as? Installation.Tile)
+        let url = try XCTUnwrap(data["file-data"] as? Installation.Tile)
+        let text = try XCTUnwrap(url["_CFURLString"] as? String)
+        XCTAssertEqual(URL(string: text)?.path, folder.child("new").child("RB Sync – RB.app").path)
+        XCTAssertEqual(moved.first?["tile-type"] as? String, "spacer-tile")
+        XCTAssertTrue((first as NSArray).isEqual(to: Installation.dockItems(first, selected: [], folder: folder)))
+    }
+
+    func testInstallSignedPayloadInTemporaryDirectory() throws {
+        let products = Bundle(for: SyncTests.self).bundleURL.deletingLastPathComponent()
+        let installer = products.child("RB Sync Installer.app")
+        guard let bundle = Bundle(url: installer) else { throw XCTSkip("Build the Installer target first.") }
+        let version = try XCTUnwrap(bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+        let source = installer.child("Contents/Helpers")
+        let temp = fm.temporaryDirectory.child(UUID().uuidString)
+        try temp.make()
+        defer { try? fm.removeItem(at: temp) }
+        let apps = temp.child("Applications")
+        let installed = apps.child("RB Sync")
+        let retired = temp.child("old")
+        func install() throws {
+            try Installation.install(payload: source, at: apps, version: version) { old in
+                try fm.moveItem(at: old, to: retired)
+            }
+        }
+        try install()
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: installed.path).count, 4)
+        XCTAssertThrowsError(try Installation.install(payload: source, at: apps, version: "wrong"))
+        try install()
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: retired.path).count, 4)
+        for target in DockTarget.allCases {
+            let item = installed.child(target.launcher).child("Contents/Resources/Launch.rbsync")
+            XCTAssertEqual(DockTarget.request(item, beside: installed.child("RB Sync.app")), target)
+        }
+        let extra = installed.child("preserve")
+        try Data([42]).write(to: extra)
+        XCTAssertThrowsError(try install())
+        XCTAssertEqual(try Data(contentsOf: extra), Data([42]))
+    }
+}
+
+extension SyncTests {
+    func testDisk(_ device: Sync) throws -> ExternalSSD {
+        ExternalSSD(volume: UUID(), path: [], repository: try device.repo.child("repository.json").read())
+    }
+
+    func testSSDRecoveryAtPublicationBoundaries() throws {
+        for point in ["beforeComplete", "beforeHead", "afterHead"] {
+            try fixture { gig, _ in
+                let ssd = try testDisk(gig)
+                let head = gig.repo.child("HEAD.json")
+                let old: UUID = try head.read()
+                var fault = gig
+                fault.checkpoint = { if $0 == point { throw Failure("Simulated interruption") } }
+                XCTAssertThrowsError(try ssd.transfer(fault, ["push"], folder: gig.repo))
+                XCTAssertTrue(ExternalSSD.interrupted(gig.state))
+                XCTAssertThrowsError(try ssd.transfer(gig, ["status"], folder: gig.repo)) {
+                    XCTAssertEqual(($0 as? Failure)?.code, 6)
+                }
+                if point == "afterHead" {
+                    XCTAssertNotEqual(try head.read() as UUID, old)
+                    XCTAssertFalse(ExternalSSD.interrupted(gig.state))
+                } else {
+                    XCTAssertEqual(try head.read() as UUID, old)
+                    XCTAssertTrue(ExternalSSD.interrupted(gig.state))
+                    var resumed = gig, reused = 0
+                    resumed.checkpoint = { if $0 == "ssdBlockReused" { reused += 1 } }
+                    try ssd.transfer(resumed, ["resumeSSD"], folder: gig.repo)
+                    XCTAssertGreaterThan(reused, 0)
+                }
+                try ssd.transfer(gig, ["verify"], folder: gig.repo)
+            }
+        }
+    }
+
+    func testLockedPublishRetainsCopyAndDoesNotBreakOtherLock() throws {
+        try fixture { gig, _ in
+            let ssd = try testDisk(gig)
+            let lock = gig.repo.child("publish.lock")
+            try lock.make()
+            XCTAssertThrowsError(try ssd.transfer(gig, ["push"], folder: gig.repo))
+            XCTAssertTrue(try lock.exists())
+            XCTAssertTrue(ExternalSSD.interrupted(gig.state))
+            XCTAssertFalse(try gig.state.child("pending.json").exists())
+            try fm.removeItem(at: lock)
+            try ssd.transfer(gig, ["resumeSSD"], folder: gig.repo)
+            try ssd.transfer(gig, ["verify"], folder: gig.repo)
+        }
+    }
+
+    func testManualStopRequiresExplicitResume() throws {
+        try fixture { gig, _ in
+            let ssd = try testDisk(gig)
+            let gate = TransferControl()
+            var a = gig
+            a.control = gate
+            a.checkpoint = { if $0 == "ssdBlockWritten" { gate.request(pause: false, stop: true) } }
+            XCTAssertThrowsError(try ssd.transfer(a, ["push"], folder: a.repo)) {
+                XCTAssertEqual(($0 as? Failure)?.code, 9)
+            }
+            XCTAssertTrue(ExternalSSD.manuallyStopped(gig.state))
+            XCTAssertThrowsError(try ssd.transfer(gig, ["onMount"], folder: gig.repo))
+            try ssd.transfer(gig, ["resumeSSD"], folder: gig.repo)
+            XCTAssertFalse(ExternalSSD.manuallyStopped(gig.state))
+            try ssd.transfer(gig, ["verify"], folder: gig.repo)
+        }
+    }
+
+    func testPauseContinueAndFinalBoundary() throws {
+        let control = TransferControl()
+        XCTAssertTrue(control.request(pause: true))
+        let entered = DispatchSemaphore(value: 0), done = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            entered.signal()
+            do { try control.poll() } catch { XCTFail("Unexpected stop") }
+            done.signal()
+        }
+        XCTAssertEqual(entered.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(done.wait(timeout: .now() + 0.05), .timedOut)
+        XCTAssertTrue(control.request(pause: false))
+        XCTAssertEqual(done.wait(timeout: .now() + 2), .success)
+        try control.poll(final: true)
+        XCTAssertFalse(control.request(pause: false, stop: true))
+    }
+
+    func testSSDSpaceDropsOrIdentityChangesMidCopy() throws {
+        for replace in [false, true] {
+            try fixture { gig, _ in
+                let disk = try testDisk(gig)
+                let head = gig.repo.child("HEAD.json")
+                let original: UUID = try head.read()
+                var a = gig, writing = false
+                try Data(repeating: 7, count: 35 * 1024 * 1024).write(to: a.media[0].child("song.wav"))
+                a.checkpoint = { if $0 == "ssdBlockWritten" { writing = true } }
+                a.capacity = { _ in !replace && writing ? 1024 : UInt64.max }
+                a.volumeCheck = { if replace && writing { throw Failure("Wrong SSD", 8) } }
+                XCTAssertThrowsError(try disk.transfer(a, ["push"], folder: a.repo)) {
+                    XCTAssertEqual(($0 as? Failure)?.code, replace ? 8 : 5)
+                }
+                XCTAssertTrue(ExternalSSD.interrupted(a.state))
+                XCTAssertEqual(try head.read() as UUID, original)
+                try disk.transfer(gig, ["resumeSSD"], folder: gig.repo)
+                try disk.transfer(gig, ["verify"], folder: gig.repo)
+            }
+        }
+    }
+
+    // Up to 1.0.0 (7) a list of characters rejected names that macOS stores on
+    // exFAT without trouble, for example a track with an invisible character.
+    func testUnusualNamesArePublishedUnchanged() throws {
+        try fixture { gig, studio in
+            var a = gig, b = studio
+            a.layout = { _ in VolumeLayout(unit: 131072, exFAT: true) }
+            b.layout = a.layout
+            let names = ["a\u{200B}b.mp3", "what?.mp3", "a: b.mp3", "end.", "space ", "Straße.mp3", "STRASSE2.mp3"]
+            for name in names { try Data(name.utf8).write(to: a.media[0].child(name)) }
+            let ssd = try testDisk(gig)
+            try ssd.transfer(a, ["push"], folder: gig.repo)
+            try ssd.transfer(b, ["pull"], folder: gig.repo)
+            for name in names { XCTAssertEqual(try Data(contentsOf: studio.media[0].child(name)), Data(name.utf8)) }
+            XCTAssertFalse(try fm.contentsOfDirectory(atPath: gig.repo.path).contains { $0.hasPrefix(".RB-Probe-") })
+        }
+    }
+
+    func testNamePreselection() {
+        XCTAssertEqual(Preflight.unusual(["Música 音楽.wav", "Song.mp3", "Other.mp3"]), [])
+        for name in ["a?", "a.", "a ", "a\u{200B}", "a\u{F025}", String(repeating: "a", count: 230)] {
+            XCTAssertEqual(Preflight.unusual([name, "b"]), [name])
+        }
+        XCTAssertEqual(Preflight.unusual(["Straße", "STRASSE", "b"]).count, 2)
+        XCTAssertEqual(visibleName("a\u{200B}b.mp3"), "a⟨U+200B⟩b.mp3")
+        XCTAssertEqual(visibleName("a "), "a⟨space⟩")
+    }
+
+    // The test volume is case-insensitive and limits names to 255 characters.
+    func testProbeReportsWhatTheVolumeCannotStore() throws {
+        try fixture { gig, _ in
+            let long = String(repeating: "a", count: 256)
+            let found = try Preflight.unstorable(["Song", "good?", "song", long], at: gig.repo)
+            XCTAssertEqual(found.map { $0.0 }, ["song", long])
+            XCTAssertThrowsError(try Preflight.unstorable(["x?"], at: gig.repo.child("missing")))
+        }
+    }
+
+    func testAllProblemsAreReportedBeforeAnythingIsCopied() throws {
+        try fixture { gig, _ in
+            let music = gig.media[0], old: UUID = try gig.repo.child("HEAD.json").read()
+            let locked = music.child("locked.wav"), closed = music.child("Closed")
+            try Data([1]).write(to: locked)
+            try closed.make()
+            try fm.createSymbolicLink(at: music.child("link.wav"), withDestinationURL: locked)
+            try fm.createSymbolicLink(at: gig.local.child("link.db"), withDestinationURL: locked)
+            try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+            try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: closed.path)
+            defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: closed.path) }
+            for command in ["push", "sync", "pull", "verify", "launch"] {
+                XCTAssertThrowsError(try gig.execute([command]), command) { error in
+                    let failure = error as? Failure
+                    XCTAssertEqual(Set(failure?.problems.map(\.name) ?? []), ["locked.wav", "Closed", "link.wav", "link.db"], command)
+                    XCTAssertTrue(failure?.message.contains("4 items") == true, failure?.message ?? "")
+                    XCTAssertFalse(TransferDiagnostics.event(command: command, phase: nil, error: error).contains("locked"))
+                }
+            }
+            XCTAssertEqual(try gig.repo.child("HEAD.json").read() as UUID, old)
+        }
+    }
+
+    func testPartialDetectionIsReadOnlyAndExcludesCurrentJob() throws {
+        try fixture { gig, _ in
+            let active = UUID()
+            let other = gig.repo.child(".RB-Partial-" + UUID().uuidString)
+            try other.make()
+            try gig.repo.child(".RB-Partial-" + active.uuidString).make()
+            try gig.repo.child(".RB-Partial-invalid").make()
+            XCTAssertEqual(try ExternalSSD.otherPartials(gig.repo, excluding: active), 1)
+            XCTAssertTrue(try other.exists())
+        }
+    }
+
+    func testLogUsesOnlySafeCategories() {
+        let line = TransferDiagnostics.event(command: "private-name", phase: "Copying secret-track",
+            error: Failure("External SSD · EDQUOT /private/secret-file", 5))
+        XCTAssertTrue(line.contains("EDQUOT"))
+        XCTAssertFalse(line.contains("private"))
+        XCTAssertFalse(line.contains("secret"))
+    }
+}
+
+extension SyncTests {
+    func testExFATSidecarsDoNotReplaceUserFiles() throws {
+        try fixture { gig, studio in
+            var a = gig, b = studio
+            a.layout = { _ in VolumeLayout(unit: 131072, exFAT: true) }
+            b.layout = a.layout
+            try a.execute(["push"])
+            let id: UUID = try gig.repo.child("HEAD.json").read()
+            let folder = gig.repo.child("snapshots").child(id.uuidString).child("library")
+            let extra = folder.child("._master.db")
+            try Data([0,5,22,7,0,2,0,0]).write(to: extra)
+            try a.execute(["verify"])
+            try b.execute(["restore", id.uuidString])
+            XCTAssertFalse(try studio.local.child("._master.db").exists())
+            try assertVersion(studio, 2)
+            try Data([99]).write(to: extra)
+            XCTAssertThrowsError(try a.execute(["verify"]))
+            XCTAssertEqual(try Data(contentsOf: extra), Data([99]))
+        }
+    }
+
+    func testForgottenDownloadStatusExcludesOrdinaryBackups() throws {
+        try fixture { gig, studio in
+            try gig.execute(["push"])
+            let ssd = try testDisk(gig)
+            var b = studio
+            b.checkpoint = { if $0 == "ssdBlockWritten" { throw Failure("Stop") } }
+            XCTAssertThrowsError(try ssd.transfer(b, ["pull"], folder: b.repo))
+            try ssd.transfer(studio, ["forgetSSD"], folder: studio.repo)
+            let backup = studio.local.deletingLastPathComponent().child("RB-Backup-" + UUID().uuidString + "-0")
+            try backup.make()
+            var status = ""
+            b.report = { status = $0 }
+            try ssd.transfer(b, ["status"], folder: b.repo)
+            XCTAssertTrue(status.contains("Forgotten local staging folders: 1"), status)
+            XCTAssertTrue(try backup.exists())
+            try assertVersion(studio, 1)
         }
     }
 }

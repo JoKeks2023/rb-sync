@@ -18,9 +18,37 @@ A normal pull reuses SHA-256 matches locally, skips unchanged roots and verifies
 
 Each device writes its latest local confirmation under devices using a random UUID. Status compares snapshot IDs and tree digests. Receipts are timestamped observations on a trusted share, not authentication or a distributed lock. A later local scan does not clear a failed NAS check for that version. A successful full verification does.
 
+## Commit order and local copies
+
+The client flushes the written volume before each commit point: before the local journal, after COMPLETE and after HEAD on folder repositories, before swapping folders and before the local commit. A failed flush stops the operation. Storage that acknowledges writes it has not saved can still lose them.
+
+Unchanged files are cloned between local APFS folders and still checked by SHA-256. Space estimates leave them out. `.DS_Store` is ignored everywhere, including in older manifests.
+
+Finalization uses an exclusive rename. exFAT rejects that call with ENOTSUP. In that case the client checks that the destination is absent and uses an ordinary rename while holding the publication lock. Other clients must respect that lock.
+
+Preflight.swift walks all local roots before hashing and collects every problem in Failure.problems. For a publish to exFAT it preselects unusual or possibly colliding names per folder and creates empty files with them in .RB-Probe-UUID on the volume. Only names the volume rejects, merges or changes are reported. Names and paths are shown locally and never logged.
+
+Before copying, Pull and Restore check that every destination can be swapped atomically. An unreadable HEAD.json or state.json stops with exit code 6 and is never overwritten.
+
+## Music path check
+
+TrackPaths.swift streams a rekordbox XML export or a Traktor collection and checks each location with stat. Memory use does not grow with the collection. A truncated, damaged or timed-out source never counts as a success, and neither does an entry count that differs from the declared one. An export older than the rekordbox database gives a partial result. Analysis files are used only as a hint because their local path format is undocumented. Reports keep up to 25 examples per category in memory. Diagnostics receive counts only.
+
 ## Multiple roots
 
 Media entries use a media/folder namespace alongside the library in one manifest. The engine verifies all folders before installation, then swaps media first and the library last. A failed swap triggers reverse-order recovery if the process check still permits it. A crash or process launch can interrupt this sequence. Inspect each folder and adjacent backups before resuming.
+
+## SSD copy recovery
+
+From 0.2.2, External SSD mode saves a per-device `ssd-transfer.json` in the local SSD state directory before copying. The record binds the volume, repository, HEAD, base, ordered roots, command, transaction, snapshot and tree fingerprints. Publish writes into `.RB-Partial-<snapshot UUID>` at the repository root. Pull and confirmed import stage beside the destination roots in transaction-specific `RB-Backup-*` paths. Those paths can hold previous user data after installation. Never delete them as a generic cleanup step.
+
+When the original disk returns or the app starts with it connected, the desktop app queues an interrupted copy independently of Sync on connect. It waits for the local DJ apps to close. A changed baseline, HEAD, path list or local tree blocks reuse. Existing blocks are read and compared with the source in 1 MiB chunks. Missing, truncated or damaged blocks are written again. Final checksum checks still run. A resume saves writes but can require substantial reads.
+
+For installations, once the commit journal has been synced the copy record is removed. For SSD publication since 0.2.4, the record survives lock contention and is cleared after the local commit. During recovery, a published snapshot is verified before repairing local state. If HEAD and the baseline are unchanged, the matching unpublished snapshot can be moved back to partial staging using an exclusive rename. Review Status and resume separately after journal recovery.
+
+Manual stop records the job token locally to suppress automatic restart. A paused process waits for Continue or Stop at a cooperative checkpoint. A sealed transaction cannot be interrupted by these controls. While copying, the engine checks the device number on entries, revalidates volume and repository identities periodically and at publication boundaries, and checks for a 16 MiB reserve on the write destination. These probes cannot prevent a cable pull between checks. Only unexpected exFAT companion entries with a matching manifest sibling and AppleDouble header are ignored during full remote verification. Downloads from exFAT use the manifest to select files. Explicitly tracked entries remain checksum-verified.
+
+Status counts other partial upload directories without deciding whether they are abandoned. Up to 128 forgotten local download tokens are matched against adjacent staging paths for the configured folders. Regular backups are never classified by prefix alone. **Forget…** discards a copy request only and can leave partial files occupying space. Version 0.2.1 did not create these records and its failed copies cannot be resumed by updating.
 
 ## Recovery
 
@@ -33,7 +61,11 @@ Before swapping folders the client writes and synchronizes a private local journ
 
 During publication the journal records the proposed snapshot. Recovery follows ancestry from HEAD and verifies the published tree before repairing local state. A COMPLETE marker alone cannot authorize restore. The client can release a lock with its own matching token. A crash during lock creation or removal can leave an empty lock. Do not remove an unknown lock based on age. Stop writers on every Mac, confirm the repository and HEAD, and inspect the lock before manually clearing an abandoned lock.
 
-Before transfer, the client groups space estimates by filesystem device, allowing for complete staged files, per-entry overhead, serialized metadata and a 16 MiB reserve per device. The old folders already occupy space and swaps retain them. Shared APFS pools, extended attributes, other writers and NAS quotas can invalidate estimates. A failed transfer can leave unpublished staging data. Never promote it manually. A hard power failure or filesystem that loses acknowledged writes may require independent backups.
+Before transfer, the client groups estimates by filesystem device. From 0.2.3 the estimate rounds each non-empty payload up to the destination volume's minimum allocation unit. It queries Darwin [ATTR_VOL_MINALLOCATION](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/getattrlist.2) and falls back to the filesystem block size with a 4 KiB floor. It budgets one unit per directory, another 4 KiB per entry, serialized metadata and a 16 MiB reserve per device. The client calculates local staging and repository requirements separately. Direct SSD publication only needs local metadata. Resuming credits allocated blocks of files in the private staging tree. The estimate does not guarantee that the next write will succeed.
+
+The repository may be exFAT, which can present synthesized permission bits. For such repositories the remote check compares paths, hashes and sizes. The client applies the recorded modes to the staged local tree and checks it before installation. Use APFS for local destinations.
+
+Runtime space errors distinguish POSIX ENOSPC, EDQUOT and Cocoa out-of-space errors. The last active write phase, logical target and free space at recheck help diagnose failures. Cleanup can change free space before the recheck. The old folders already occupy space and swaps retain them. Shared APFS pools, extended attributes, other writers and NAS quotas can invalidate estimates. A failed transfer can leave unpublished staging data. Never promote it manually. A hard power failure or filesystem that loses acknowledged writes may require independent backups.
 
 ## Launch checksum cache
 

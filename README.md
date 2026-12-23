@@ -40,7 +40,7 @@ Publish once to seed the NAS. Each subsequent snapshot lists the complete setup 
 
 1. Close the DJ apps, publish on the first Mac and pull on the second.
 2. Run **Verify** on each Mac. It reads the complete current setup locally and from the NAS. Use it before a gig or whenever storage integrity is in doubt.
-3. Open **Status**. Look for the same HEAD and **local + NAS verified** for both device IDs. Check the timestamps. A routine sync reports **local matched HEAD** when it has checked just the local tree against the manifest.
+3. Open **Status**. Look for the same HEAD and **local + NAS verified** (or **local + SSD verified**) for both device IDs. Check the timestamps. A routine sync reports **local matched HEAD** when it has checked just the local tree against the manifest.
 
 These are last-known checks. An offline Mac can change after its last report. A failed verification leaves your libraries in place. Preserve both copies and investigate differences before restoring.
 
@@ -54,7 +54,26 @@ Keep an independent backup and quit rekordbox and Traktor on both Macs. Use a wr
 4. **Pull** into empty destinations. If you already have different local data, **Import latest…** replaces all selected folders after confirmation and retains the old folders as adjacent `RB-Backup-*` copies. This is a replacement, not a database merge. Check every destination and allow space for the incoming copy. Run **Verify** and check a playlist, cues and audio playback.
 5. After prep, close both apps and **Publish** on the Studio Mac before ejecting. **Pull** on the Gig Mac. Optionally enable **Sync on connect** on each Mac after the first successful manual sync. It can publish or pull and waits for DJ apps to close. Conflicts require manual review.
 
+**After a disconnect during copying** (0.2.2 and later), reconnect the original SSD to the same Mac, open RB Sync and close both DJ apps. Publish, Pull and confirmed imports resume automatically even with **Sync on connect** off. RB Sync rechecks the local files and repository version, compares existing 1 MiB blocks and rewrites missing or damaged blocks. Verification can still take time. If the interruption happened during the final commit, use **Status** and follow the recovery instructions.
+
+Use **Resume** to retry manually. If the folders or version changed, review both copies first. **Forget…** clears the local request and leaves partial files on disk. Keep backups until you have verified the result.
+
 RB Sync matches the disk by volume UUID, relative path and repository ID. **Previous storage** returns to the previous target. SSD and NAS have independent histories and sync state, while both use the same local DJ folders. Changes imported from one target will appear as local edits to the other. The SSD mode has automated tests using simulated disks. Physical ejection and reconnect still need hardware testing.
+
+### Transfer controls
+
+- **Pause** holds the running SSD job at a safe checkpoint. Keep the disk attached and choose **Continue** to proceed. **Stop** ends the job at a checkpoint and retains staged data for manual **Resume**. If you stop before staging begins, start the action again. Final publication, recovery and folder swaps cannot be cancelled.
+- RB Sync requests protection against idle system sleep while syncing. Closing the lid, forced sleep, device removal and power loss can still interrupt a transfer. After 90 seconds without progress the app warns you. A blocked system call may take time to return.
+- **Status** reports other SSD partial uploads and known local staging folders from forgotten downloads. Another Mac may still need them. There is no automatic deletion.
+- Under the storage menu, **Local diagnostics…** shows up to 64 events with UTC timestamps, operation and phase categories and error codes. **Clear log** removes them. No raw error messages, paths, filenames or device identifiers are logged.
+- Before the first checksum, RB Sync looks for everything that would stop the transfer: unreadable files, symbolic links and, when publishing to exFAT, names the disk cannot store. It lists all of them at once under **Show All…**. RB Sync never renames your files, because rekordbox and Traktor would lose them.
+- macOS stores nearly every file name on exFAT, including characters Windows forbids and invisible ones. RB Sync tests unusual names with empty files in a temporary folder on the disk and removes that folder again. While copying, it rechecks the drive identity and remaining space. Keep an independent backup and use a disposable setup for first tests.
+
+### If space runs out
+
+For a first publish, check free space on the Mac and the destination before starting. On exFAT, many small analysis files may consume more space than their combined logical sizes. From 0.2.3 the estimate accounts for the destination allocation unit. **External SSD** skips a full local staging copy. Selecting the same disk as a regular folder can require an additional local copy.
+
+A preflight failure reports required and available space. If a write fails later, note the operation and error code. ENOSPC means the filesystem reported insufficient space. EDQUOT indicates a quota limit. A free-space reading after cleanup can be higher than at the instant of failure. Keep the SSD folder and backups intact. Follow **Status** for recovery or use **Resume** after addressing the issue. Transfers started before 0.2.2 cannot resume.
 
 ## rclone · Beta
 
@@ -124,6 +143,19 @@ With auto-publish enabled, an offline publication is queued until connectivity r
 
 An unchanged launch leaves the NAS receipt untouched. The timestamp under **Status** still reflects the last confirmation. Use **Verify** on each Mac for a fresh byte-by-byte checksum audit, especially before a gig. Quick Sync cannot detect silent corruption that leaves file metadata and events unchanged.
 
+## Music paths before launch
+
+DJ libraries store absolute file paths. **Pull & Open** and the Dock launchers check them after a successful sync or offline check and before the DJ app starts. **Paths…** runs the same check at any time. Everything is read-only. RB Sync never edits a database or moves a track.
+
+| App | Source |
+| :--- | :--- |
+| rekordbox | A collection exported with **File → Export Collection in xml format**. Save it as `rekordbox.xml` at the top of a synced media folder and both Macs find it. Export again after changes. |
+| Traktor Pro 3 / 4 | `collection.nml` in the selected root |
+
+rekordbox encrypts its own database, so RB Sync does not read it. Without a current export the result is **not verified**, never a success. The app still opens and the status line says so.
+
+The report separates missing files, a different path on this Mac, disconnected volumes, unreadable files, cloud-only files and references that cannot be checked. A file with the same name elsewhere does not count as a match. If tracks are affected, choose **Show Details**, **Open Anyway** or **Cancel**. Accepting a set of tracks silences the warning until that set changes. The check confirms that files exist. It does not compare their audio or prove that a track plays.
+
 ## Dock launchers
 
 Keep the four apps together. Click **Dock Apps…** in RB Sync and drag the launchers you use to the Dock.
@@ -170,11 +202,14 @@ The media folder set is fixed at first publication. Changing it needs a new repo
 | NAS offline | Use **Sign In…** or [open offline](#smb-reconnect-and-offline-sets) with an existing local setup. Never initialize a replacement over an unavailable share. |
 | Both Macs changed | Preserve both local copies. The first successful publish advances HEAD. The other Mac keeps its edits locally. There is no automatic database merge or remote conflict branch. |
 | Wrong version | Open **History**, choose **Restore…** and review the selection. This replaces all selected folders. Previous folders remain beside them as `RB-Backup-*`. Publish the restored version to make it current. |
-| Interrupted transfer | Keep both DJ apps closed. Reconnect the original volumes and choose **Status**. Recovery can roll back folder swaps. Check the result and retry separately. If recovery stops, keep every backup and the local state. [Recovery guide](ARCHITECTURE.md#recovery) |
-| Out of space | Free space on the affected Mac or share. Check the NAS quota. Leave RB-Backup folders and the local state intact. Run **Status** before retrying. |
+| Interrupted SSD copy | For a copy started in 0.2.2 or later, reconnect the original SSD on the same Mac with RB Sync open and DJ apps closed. See [SSD copy recovery](ARCHITECTURE.md#ssd-copy-recovery). |
+| Interrupted commit or other transfer | Keep both DJ apps closed. Reconnect the original volumes and choose **Status**. Recovery can roll back folder swaps. Check the result and retry separately. If recovery stops, keep every backup and the local state. [Recovery guide](ARCHITECTURE.md#recovery) |
+| Tracks not found | Open **Paths…**. Connect the named volume or use identical folder paths on both Macs. Otherwise relocate the tracks inside the DJ app. |
+| Folder cannot be replaced | Pull needs a local APFS folder inside a normal parent folder. A whole volume or a protected folder such as `~/Music` itself cannot be swapped. Choose a subfolder. |
+| Out of space | Check available space on both the Mac and the destination, including applicable quotas. A failed transfer can release space during cleanup. Leave RB-Backup folders and the local state intact. Run **Status** before retrying. |
 
 ## Project
 
-[Installation](INSTALLATION.md) · [CLI reference](USAGE.md) · [Snapshot protocol](ARCHITECTURE.md) · [Release checklist](V1.md) · [Contributing](CONTRIBUTING.md)
+[Installation](INSTALLATION.md) · [CLI reference](USAGE.md) · [Snapshot protocol](ARCHITECTURE.md) · [Release checklist](V1.md) · [Contributing](CONTRIBUTING.md) · [Maintainer handoff](handoff.md)
 
 RB Sync is an independent community project, unaffiliated with AlphaTheta, Pioneer DJ or Native Instruments. Released under the [MIT License](LICENSE).

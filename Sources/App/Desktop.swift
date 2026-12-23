@@ -14,50 +14,120 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         app.run()
         exit(0)
     }
-    let defaults = UserDefaults.standard
-    @Published var useDJIcons = UserDefaults.standard.bool(forKey: "useDJIcons") {
+    let defaults = Profile.defaults
+    @Published var useDJIcons = Profile.defaults.bool(forKey: "useDJIcons") {
         didSet {
             defaults.set(useDJIcons, forKey: "useDJIcons")
             refreshDockIcons()
         }
     }
-    @Published var repo = UserDefaults.standard.string(forKey: "repo") ?? ""
-    @Published var library = UserDefaults.standard.string(forKey: "library") ?? fm.homeDirectoryForCurrentUser.child("Library/Pioneer/rekordbox").path
-    @Published var t3 = UserDefaults.standard.string(forKey: "t3") ?? ""
-    @Published var t4 = UserDefaults.standard.string(forKey: "t4") ?? ""
-    @Published var folders = UserDefaults.standard.stringArray(forKey: "media") ?? []
-    @Published var busy = false { didSet { updateStatusIcon() } }
+    @Published var repo = Profile.defaults.string(forKey: "repo") ?? ""
+    @Published var library = Profile.defaults.string(forKey: "library") ?? Profile.library
+    @Published var t3 = Profile.defaults.string(forKey: "t3") ?? ""
+    @Published var t4 = Profile.defaults.string(forKey: "t4") ?? ""
+    @Published var folders = Profile.defaults.stringArray(forKey: "media") ?? []
+    @Published var progress: TransferProgress?
+    @Published var transferControl: TransferControl?
+    @Published var transferPaused = false
+    @Published var stopping = false
+    private var lastProgress = Date()
+    @Published var stalled = false
+
+    func controlTransfer(stop: Bool) {
+        guard let control = transferControl else { return }
+        guard control.request(pause: !stop && !transferPaused, stop: stop) else {
+            transferControl = nil
+            return
+        }
+        stopping = stop
+        transferPaused = !stop && !transferPaused
+        stalled = false
+        lastProgress = Date()
+    }
+
+    private func log(_ command: String, _ error: Error? = nil) {
+        var list = defaults.stringArray(forKey: "transferEvents") ?? []
+        list.append(TransferDiagnostics.event(command: command, phase: progress?.phase, error: error))
+        defaults.set(Array(list.suffix(64)), forKey: "transferEvents")
+    }
+
+    func showDiagnostics() {
+        let alert = NSAlert()
+        alert.messageText = "Local diagnostics"
+        alert.informativeText = "Last 64 operations · UTC · newest first. Stored on this Mac only."
+        let view = NSScrollView(frame: NSRect(x: 0, y: 0, width: 478, height: 245))
+        view.hasVerticalScroller = true
+        let text = NSTextView(frame: view.contentView.bounds)
+        text.isEditable = false
+        text.isVerticallyResizable = true
+        text.autoresizingMask = [.width]
+        text.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        let list = defaults.stringArray(forKey: "transferEvents") ?? []
+        text.string = list.isEmpty ? "No events yet." : list.reversed().joined(separator: "\n")
+        view.documentView = text
+        alert.accessoryView = view
+        alert.addButton(withTitle: "Close")
+        alert.addButton(withTitle: "Clear log")
+        if alert.runModal() == .alertSecondButtonReturn { defaults.removeObject(forKey: "transferEvents") }
+    }
+
+    @Published var busy = false {
+        didSet {
+            if !busy {
+                progress = nil
+                transferControl = nil
+                transferPaused = false
+                stopping = false
+                stalled = false
+                pendingSSD = ssd != nil && ExternalSSD.interrupted(activeState)
+                if pendingSSD && diskName == nil { message = "Transfer paused. Reconnect the original SSD to resume." }
+            }
+            updateStatusIcon()
+        }
+    }
     @Published var message = "Choose a shared folder to get started." {
         didSet { item?.button?.toolTip = message }
     }
     @Published var failed = false { didSet { updateStatusIcon() } }
     @Published var history = [String]()
-    @Published var automatic = UserDefaults.standard.bool(forKey: "automatic") {
+    @Published var automatic = Profile.defaults.bool(forKey: "automatic") {
         didSet {
             defaults.set(automatic, forKey: "automatic")
-            if !automatic { schedule.due = nil; defaults.removeObject(forKey: "queuedPublish") }
+            if !automatic { schedule.due = nil; defaults.removeObject(forKey: "queuedPublish"); defaults.removeObject(forKey: "publishDue") }
         }
     }
-    var schedule = AutoPublish(lastNight: UserDefaults.standard.object(forKey: "night") as? Date)
+    var schedule = AutoPublish(lastNight: Profile.defaults.object(forKey: "night") as? Date)
     var pending: DockTarget?
     var started = false
     var window: NSWindow!
     var item: NSStatusItem!
     var ready: Bool { !busy && !showRemoteSetup && (!folderMode || !repo.isEmpty) }
-    @Published var cloud = UserDefaults.standard.data(forKey: "cloudAccount").flatMap {
+    @Published var cloud = Profile.defaults.data(forKey: "cloudAccount").flatMap {
         try? JSONDecoder().decode(CloudAccount.self, from: $0)
     }
-    @Published var rclone = UserDefaults.standard.data(forKey: "rcloneAccount").flatMap {
+    @Published var rclone = Profile.defaults.data(forKey: "rcloneAccount").flatMap {
         try? JSONDecoder().decode(RcloneAccount.self, from: $0)
     }
-    @Published var ssd = UserDefaults.standard.data(forKey: "externalSSD").flatMap {
+    @Published var ssd = Profile.defaults.data(forKey: "externalSSD").flatMap {
         try? JSONDecoder().decode(ExternalSSD.self, from: $0)
     }
     @Published var diskName: String?
-    @Published var syncOnConnect = UserDefaults.standard.bool(forKey: "syncOnConnect") {
+    @Published var syncOnConnect = Profile.defaults.bool(forKey: "syncOnConnect") {
         didSet { defaults.set(syncOnConnect, forKey: "syncOnConnect") }
     }
     private var diskCheck = UUID()
+    @Published var pendingSSD = false
+    private var waitingForResume = false
+
+    func forgetSSD() {
+        let alert = NSAlert()
+        alert.messageText = "Forget the interrupted transfer?"
+        alert.informativeText = "Partial files stay on disk. A new transfer will start from scratch. Published versions and local libraries are unchanged."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Forget")
+        if alert.runModal() == .alertSecondButtonReturn { run("forgetSSD") }
+    }
+
     private var waitingForDiskSync = false
 
     func selectSSD() {
@@ -83,6 +153,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
             probeID = UUID()
             probing = false
             defaults.set(try JSONEncoder().encode(device), forKey: "externalSSD")
+            diskName = nil
             ssd = device
             save()
             refreshDisk()
@@ -100,12 +171,23 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         defaults.removeObject(forKey: "externalSSD")
         diskCheck = UUID()
         diskName = nil
+        waitingForResume = false
+        pendingSSD = false
         ssd = nil
         save()
         if share == nil { discover() } else { refreshConnection() }
     }
 
-    @objc func refreshDisk() {
+    @objc func diskEvent(_ notification: Notification) {
+        if notification.name == NSWorkspace.didUnmountNotification,
+           let url = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL,
+           url.lastPathComponent == diskName {
+            diskName = nil
+        }
+        refreshDisk()
+    }
+
+    func refreshDisk() {
         guard let device = ssd else { return }
         let token = UUID()
         diskCheck = token
@@ -118,8 +200,22 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                 if self.message == "Checking external SSD…" {
                     self.message = self.diskName == nil ? "Connect the original SSD." : "SSD connected."
                 }
+                self.pendingSSD = ExternalSSD.interrupted(self.activeState)
                 if self.diskName == nil {
+                    self.waitingForResume = false
+                    if self.pendingSSD { self.message = "Transfer paused. Reconnect the original SSD to resume." }
                     self.waitingForDiskSync = false
+                } else if previous == nil && self.pendingSSD {
+                    if ExternalSSD.manuallyStopped(self.activeState) {
+                        self.waitingForResume = false
+                        self.message = "Stopped copy · choose Resume to continue."
+                        self.updateStatusIcon()
+                        return
+                    }
+                    self.waitingForResume = true
+                    self.waitingForDiskSync = false
+                    self.message = "SSD transfer waiting for DJ apps to close."
+                    self.tick()
                 } else if previous == nil && self.syncOnConnect && !self.busy {
                     self.waitingForDiskSync = true
                     self.tick()
@@ -183,7 +279,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         message = "Repository connected. Check Status before syncing."
     }
 
-    private var baseState: URL { fm.homeDirectoryForCurrentUser.child("Library/Application Support/RBSync") }
+    private var baseState: URL { Profile.state }
     private var activeState: URL { ssd.map { baseState.child($0.directory) } ?? rclone.map { baseState.child($0.directory) } ?? cloud.map { baseState.child($0.directory) } ?? baseState }
 
     private func canSwitch() -> Bool {
@@ -278,9 +374,9 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
 
 
 
-    @Published var share = UserDefaults.standard.data(forKey: "smbShare").flatMap { try? JSONDecoder().decode(SMBShare.self, from: $0) }
+    @Published var share = Profile.defaults.data(forKey: "smbShare").flatMap { try? JSONDecoder().decode(SMBShare.self, from: $0) }
     @Published var connection = "Checking"
-    @Published var reconnect = !UserDefaults.standard.bool(forKey: "disableReconnect") {
+    @Published var reconnect = !Profile.defaults.bool(forKey: "disableReconnect") {
         didSet {
             defaults.set(!reconnect, forKey: "disableReconnect")
             if reconnect { refreshConnection() }
@@ -380,7 +476,99 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         callback?(result)
     }
 
-    private func unavailable(_ command: String, opening: URL?) {
+    struct Opening {
+        let app: URL
+        let deck: DockTarget
+    }
+
+    // MARK: Music paths
+
+    @Published var showPaths = false
+    // Items that stopped the last transfer. Kept in memory only.
+    @Published var problems = [FileProblem]()
+    @Published var showProblems = false
+    @Published var pathReports = [TrackReport]()
+    @Published var exportPath = Profile.defaults.string(forKey: "rekordboxXML") ?? ""
+    var exportFile: URL? {
+        exportPath.isEmpty ? TrackCheck.discoverExport(in: folders.map { URL(fileURLWithPath: $0) }) : URL(fileURLWithPath: exportPath)
+    }
+
+    func setExport(_ url: URL?) {
+        exportPath = url?.path ?? ""
+        defaults.set(exportPath, forKey: "rekordboxXML")
+        pathReports = []
+    }
+
+    func chooseExport() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.xml]
+        panel.message = "Choose the collection exported by rekordbox."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        setExport(url)
+        checkPaths()
+    }
+
+    private func trackCheck(_ deck: DockTarget) -> TrackCheck? {
+        let synced = folders.map { URL(fileURLWithPath: $0) }
+        switch deck {
+        case .rb: return library.isEmpty ? nil : .rekordbox(library: URL(fileURLWithPath: library), export: exportFile, synced: synced)
+        case .t3: return t3.isEmpty ? nil : .traktor(URL(fileURLWithPath: t3), title: deck.title, synced: synced)
+        case .t4: return t4.isEmpty ? nil : .traktor(URL(fileURLWithPath: t4), title: deck.title, synced: synced)
+        }
+    }
+
+    private func logPaths(_ report: TrackReport) {
+        var list = defaults.stringArray(forKey: "transferEvents") ?? []
+        list.append(TransferDiagnostics.paths(report))
+        defaults.set(Array(list.suffix(64)), forKey: "transferEvents")
+    }
+
+    func checkPaths() {
+        guard !busy else { return }
+        let checks = DockTarget.allCases.compactMap(trackCheck)
+        guard !checks.isEmpty else { message = "Choose a rekordbox or Traktor library first."; return }
+        busy = true
+        failed = false
+        message = "Checking music paths…"
+        pathReports = []
+        DispatchQueue.global(qos: .userInitiated).async {
+            let reports = checks.map { $0.run() }
+            DispatchQueue.main.async {
+                self.pathReports = reports
+                reports.forEach(self.logPaths)
+                self.failed = reports.contains { $0.verdict == .problems }
+                self.message = reports.map { $0.app + " · " + $0.summary }.joined(separator: "\n")
+                self.busy = false
+            }
+        }
+    }
+
+    // Returns false when the user wants to fix the paths first. Libraries are
+    // already in sync at this point, so opening anyway cannot lose data.
+    private func confirmPaths(_ report: TrackReport) -> Bool {
+        let key = "acceptedPaths-" + report.app
+        guard report.verdict == .problems, defaults.string(forKey: key) != report.problemDigest else { return true }
+        show()
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "\(report.problems) of \(report.total) tracks may not load in \(report.app)"
+        let states = TrackState.allCases.filter { $0.isProblem && report.counts[$0, default: 0] > 0 }
+        alert.informativeText = (states.map { "\(report.counts[$0]!) · \($0.title)\n\($0.advice)" } + report.notes).joined(separator: "\n\n")
+        alert.addButton(withTitle: "Show Details")
+        alert.addButton(withTitle: "Open Anyway")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "Do not warn again about exactly these tracks"
+        let choice = alert.runModal()
+        if choice == .alertSecondButtonReturn {
+            if alert.suppressionButton?.state == .on { defaults.set(report.problemDigest, forKey: key) }
+            return true
+        }
+        if choice == .alertFirstButtonReturn { showPaths = true }
+        return false
+    }
+
+    private func unavailable(_ command: String, opening: Opening?) {
         busy = false
         message = ssd != nil ? "Connect the original writable SSD." : "NAS offline. Check the network or use Sign In."
         if command == "automatic" { defaults.set(true, forKey: "queuedPublish") }
@@ -463,10 +651,11 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         }
         network.start(queue: DispatchQueue(label: "com.jokeks2023.rbsync.network"))
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
-            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshDisk), name: name, object: nil)
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(diskEvent(_:)), name: name, object: nil)
         }
         if ssd != nil { refreshDisk(); message = "Checking external SSD…" }
         else if share == nil { discover() } else { refreshConnection() }
+        if automatic { schedule.due = defaults.object(forKey: "publishDue") as? Date }
         started = true
         if let target = pending {
             pending = nil
@@ -570,14 +759,26 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         guard automatic, let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               [app.bundleIdentifier, app.localizedName, app.executableURL?.path].compactMap({ $0 }).contains(where: isDJProcess) else { return }
         schedule.closed(at: Date())
+        // Survives quitting or a crash before the pending publication starts.
+        defaults.set(schedule.due, forKey: "publishDue")
     }
 
     func tick() {
+        if busy, transferControl != nil, !transferPaused, Date().timeIntervalSince(lastProgress) > 90 {
+            stalled = true
+        }
         if Date() >= nextProbe, share != nil { refreshConnection() }
-        if ssd != nil && diskName == nil { return }
+        if ssd != nil && diskName == nil {
+            if pendingSSD { refreshDisk() }
+            return
+        }
         guard (ssd != nil || rclone == nil), ready, NSApp.modalWindow == nil else { return }
         let running = NSWorkspace.shared.runningApplications.contains { app in
             [app.bundleIdentifier, app.localizedName, app.executableURL?.path].compactMap { $0 }.contains(where: isDJProcess)
+        }
+        if ssd != nil && pendingSSD {
+            if waitingForResume && !running { run("resumeSSD") }
+            return
         }
         if waitingForDiskSync && syncOnConnect && ssd != nil && !running {
             waitingForDiskSync = false
@@ -592,6 +793,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
             return
         }
         defaults.removeObject(forKey: "queuedPublish")
+        defaults.removeObject(forKey: "publishDue")
         defaults.set(schedule.lastNight, forKey: "night")
         run("automatic")
     }
@@ -632,7 +834,9 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
             }
             target = url
         }
-        if let target = target { run("launch", opening: target) }
+        if let target = target, let deck = DockTarget.allCases.first(where: { $0.title == title }) {
+            run("launch", opening: Opening(app: target, deck: deck))
+        }
     }
 
     func save() {
@@ -668,8 +872,12 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         else if kind == "Traktor Pro 4" { t4 = path }
         else if !folders.contains(path) { folders.append(path) }
         save()
+        if kind != "Shared repository", let problem = LocalVolume.replacementProblem(URL(fileURLWithPath: path)) {
+            failed = true
+            message = "Publishing works, but Pull and Restore cannot replace this folder. " + problem
+        }
     }
-    func run(_ command: String, id: String? = nil, opening: URL? = nil) {
+    func run(_ command: String, id: String? = nil, opening: Opening? = nil) {
         guard ready else { return }
         if let id = id {
             let alert = NSAlert()
@@ -684,7 +892,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
             guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
         if command == "restore" { automatic = false; syncOnConnect = false }
-        if ssd != nil { waitingForDiskSync = false }
+        if ssd != nil { waitingForDiskSync = false; waitingForResume = false }
         busy = true
         failed = false
         if folderMode, share != nil {
@@ -704,16 +912,17 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
-    private func execute(_ command: String, id: String?, opening: URL?, offline: UUID? = nil) {
+    private func execute(_ command: String, id: String?, opening: Opening?, offline: UUID? = nil) {
         busy = true
         message = "Checking setup…"
+        problems = []
         history = []
         let provider: StorageProvider
         if let device = ssd { provider = device }
         else if let remote = rclone { provider = remote }
         else if let account = cloud { provider = account.provider() }
         else { provider = FolderStorage() }
-        let engine = Sync(repo: folderMode ? URL(fileURLWithPath: repo, isDirectory: true) : activeState, local: URL(fileURLWithPath: library),
+        var engine = Sync(repo: folderMode ? URL(fileURLWithPath: repo, isDirectory: true) : activeState, local: URL(fileURLWithPath: library),
                           state: activeState,
                           media: folders.map { URL(fileURLWithPath: $0) },
                           traktor3: t3.isEmpty ? nil : URL(fileURLWithPath: t3),
@@ -723,23 +932,65 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                 else { self.message = line }
             }
         })
+        if ssd != nil, offline == nil, !["status", "history", "forgetSSD"].contains(command) {
+            let control = TransferControl()
+            transferControl = control
+            engine.control = control
+            lastProgress = Date()
+        }
+        engine.progress = { update in
+            DispatchQueue.main.async {
+                self.lastProgress = Date()
+                self.stalled = false
+                self.progress = update
+                let percent = update.fraction.map { " · " + String(Int(100 * $0)) + "%" } ?? ""
+                self.item.button?.toolTip = update.phase + percent
+            }
+        }
+        let operation = engine
+        let tracks = opening.flatMap { trackCheck($0.deck) }
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 if let identity = offline {
-                    try engine.checkOffline(repository: identity)
+                    try operation.checkOffline(repository: identity)
                 } else {
-                    try provider.execute(engine, [command] + (id.map { [$0] } ?? []))
+                    try provider.execute(operation, [command] + (id.map { [$0] } ?? []))
                 }
-                if opening != nil { try engine.check() }
+                var paths: TrackReport?
+                if opening != nil {
+                    DispatchQueue.main.async {
+                        // The transfer is over. Its controls and stall warning no longer apply.
+                        self.transferControl = nil
+                        self.stalled = false
+                        self.progress = nil
+                        self.message = "Checking music paths…"
+                    }
+                    paths = tracks?.run()
+                    try operation.check()
+                }
                 DispatchQueue.main.async {
+                    self.log(command)
+                    self.transferControl = nil
+                    self.progress = nil
                     if offline == nil, self.share?.identity == nil { self.discover() }
                     if ["push", "sync", "automatic"].contains(command) { self.defaults.removeObject(forKey: "queuedPublish") }
                     if let target = opening {
-                        NSWorkspace.shared.openApplication(at: target, configuration: .init()) { _, error in
+                        if let paths = paths {
+                            self.pathReports = [paths]
+                            self.logPaths(paths)
+                            guard self.confirmPaths(paths) else {
+                                self.failed = true
+                                self.message = "Not opened · " + paths.summary
+                                self.busy = false
+                                return
+                            }
+                        }
+                        NSWorkspace.shared.openApplication(at: target.app, configuration: .init()) { _, error in
                             DispatchQueue.main.async {
                                 self.busy = false
                                 self.failed = error != nil
-                                self.message = error?.localizedDescription ?? (offline == nil ? "Opened " : "Opened offline · ") + target.lastPathComponent
+                                self.message = error?.localizedDescription ?? [(offline == nil ? "Opened " : "Opened offline · ") + target.deck.title, paths?.summary]
+                                    .compactMap { $0 }.joined(separator: " · ")
                             }
                         }
                         return
@@ -749,13 +1000,17 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                 }
             } catch {
                 DispatchQueue.main.async {
+                    self.log(command, error)
                     if self.ssd != nil, (error as? Failure)?.code == 8, opening != nil {
                         self.unavailable(command, opening: opening)
                         return
                     }
                     self.message = (error as? Failure)?.message ?? error.localizedDescription
-                    self.failed = true
+                    self.failed = (error as? Failure)?.code != 9
+                    self.problems = (error as? Failure)?.problems ?? []
                     self.busy = false
+                    // A background run only leaves the button, it opens nothing.
+                    if !self.problems.isEmpty, command != "automatic", command != "onMount", self.window?.isVisible == true { self.showProblems = true }
                     if command == "automatic" {
                         self.item.button?.toolTip = self.message
                         self.show()
@@ -766,7 +1021,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     }
 }
 
-private enum Graphite {
+enum Graphite {
     static func rgb(_ value: Int) -> Color {
         Color(.sRGB, red: Double(value >> 16) / 255,
               green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
@@ -780,7 +1035,7 @@ private enum Graphite {
     static let amber = rgb(0xffad48)
 }
 
-private struct UtilityButton: ButtonStyle {
+struct UtilityButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     var primary = false
     var selected = false
@@ -933,6 +1188,59 @@ private struct RemoteSetup: View {
     }
 }
 
+private struct SyncProgressView: View {
+    let value: TransferProgress
+
+    private func size(_ bytes: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+    }
+
+    private var estimate: String {
+        guard let seconds = value.remaining else {
+            if value.fraction == 1 { return "Step complete" }
+            return value.fraction == nil ? "" : "Estimating time…"
+        }
+        let minutes = Int(min(seconds / 60, 999999))
+        if minutes >= 60 { return "≈ \(minutes / 60) h \(minutes % 60) min left in step" }
+        if minutes > 0 { return "≈ \(minutes) min left in step" }
+        return "≈ \(max(1, Int(seconds.rounded(.up)))) s left in step"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(value.phase).fontWeight(.semibold)
+                Spacer()
+                Text(estimate).foregroundColor(Graphite.muted)
+                if let fraction = value.fraction {
+                    Text("\(Int(fraction * 100))%").foregroundColor(Graphite.amber).bold()
+                }
+            }
+            if let fraction = value.fraction {
+                ProgressView(value: fraction).tint(Graphite.amber)
+            } else {
+                ProgressView().progressViewStyle(.linear)
+            }
+            HStack {
+                if value.totalFiles > 0 {
+                    Text("\(value.files) / \(value.totalFiles) files")
+                    Text("·  " + size(value.bytes) + " / " + size(value.totalBytes))
+                } else if value.files > 0 {
+                    Text("\(value.files) files · " + size(value.bytes))
+                }
+                Spacer()
+                if value.cached > 0 { Text("\(value.cached) cached") }
+                if value.bytesPerSecond > 0 && value.totalFiles > 0 {
+                    Text(size(UInt64(value.bytesPerSecond)) + "/s")
+                }
+            }.foregroundColor(Graphite.muted)
+        }
+        .font(.system(size: 11)).monospacedDigit()
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct Dashboard: View {
     @ObservedObject var model: Desktop
     @State private var history = false
@@ -966,6 +1274,8 @@ struct Dashboard: View {
                 Button("Publish") { model.run("push") }
                 Button("Status") { model.run("status") }
                 Button("Verify") { model.run("verify") }.help("Check local and stored files with SHA-256")
+                Button("Paths…") { model.showPaths = true; model.checkPaths() }
+                    .help("Check whether the tracks in your DJ libraries can be found on this Mac")
             }.disabled(!model.ready)
             Spacer(minLength: 4)
             Button("Dock Apps…") { model.revealDockApps() }
@@ -1021,6 +1331,8 @@ struct Dashboard: View {
             HStack(spacing: 7) {
                 Image(systemName: model.folderMode || model.ssd != nil ? "externaldrive" : "cloud")
                 Menu(model.ssd != nil ? "External SSD" : model.rclone != nil ? "rclone" : model.cloud?.drive.rawValue ?? "Folder / SMB") {
+                    Button("Local diagnostics…") { model.showDiagnostics() }
+                    Divider()
                     Button("External SSD…") { model.selectSSD() }
                     if model.ssd != nil {
                         Button("Previous storage") { model.leaveSSD() }
@@ -1128,10 +1440,15 @@ struct Dashboard: View {
                     libraryList
                     if model.ssd != nil {
                         HStack {
-                            Toggle("Sync on connect", isOn: $model.syncOnConnect)
-                                .help("After a manual sync, sync both ways when the disk connects and the DJ apps are closed.")
-                            Spacer()
-                            Toggle("Auto-publish on quit and at 03:00", isOn: $model.automatic)
+                            if model.pendingSSD {
+                                Button("Resume") { model.run("resumeSSD") }.disabled(model.diskName == nil)
+                                Button("Forget…") { model.forgetSSD() }.disabled(model.diskName == nil)
+                            } else {
+                                Toggle("Sync on connect", isOn: $model.syncOnConnect)
+                                    .help("After a manual sync, sync both ways when the disk connects and the DJ apps are closed.")
+                                Spacer()
+                                Toggle("Auto-publish on quit and at 03:00", isOn: $model.automatic)
+                            }
                         }
                     } else if model.rclone != nil {
                         Text("rclone beta · Publish manually from one Mac at a time.").foregroundColor(Graphite.amber)
@@ -1141,20 +1458,43 @@ struct Dashboard: View {
                 }.padding(8)
             }.disabled(model.busy)
             Graphite.line.frame(height: 1)
-            HStack(spacing: 7) {
-                if model.busy { ProgressView().controlSize(.small) }
-                else { Image(systemName: model.failed ? "exclamationmark.triangle.fill" : "info.circle").foregroundColor(Graphite.amber) }
-                Text(model.message).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled).help(model.message)
+            if model.busy, model.transferControl != nil {
+                HStack(spacing: 6) {
+                    Text(model.stopping ? "Stopping at a safe point…" : model.transferPaused ? "Paused · keep SSD connected" : model.stalled ? "No progress for 90 s · check the SSD" : "SSD transfer")
+                        .foregroundColor(model.stalled ? Graphite.amber : Graphite.text)
+                    Spacer()
+                    Button(model.transferPaused ? "Continue" : "Pause") { model.controlTransfer(stop: false) }
+                    Button("Stop") { model.controlTransfer(stop: true) }
+                        .help("Stop safely. Copied blocks remain available for manual resume.")
+                }.padding(.horizontal, 10).padding(.vertical, 4)
+                .disabled(model.stopping || model.transferControl?.canInterrupt == false)
             }
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            Group {
+                if model.busy, let progress = model.progress {
+                    SyncProgressView(value: progress)
+                } else {
+                    HStack(spacing: 7) {
+                        if model.busy { ProgressView().controlSize(.small) }
+                        else { Image(systemName: model.failed ? "exclamationmark.triangle.fill" : "info.circle").foregroundColor(Graphite.amber) }
+                        Text(model.message).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled).help(model.message)
+                        if !model.busy, !model.problems.isEmpty {
+                            Spacer()
+                            Button("Show All (\(model.problems.count))…") { model.showProblems = true }
+                        }
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                }
+            }
             .background(Graphite.bar)
         }
         .buttonStyle(UtilityButton()).controlSize(.small).font(.system(size: 12))
         .foregroundColor(Graphite.text).accentColor(Graphite.amber)
         .background(Graphite.canvas).preferredColorScheme(.dark)
-        .frame(minWidth: 475, idealWidth: 540, minHeight: 400, idealHeight: 434)
+        .frame(minWidth: 510, idealWidth: 540, minHeight: 400, idealHeight: 434)
         .sheet(isPresented: $model.showRemoteSetup) { RemoteSetup(model: model) }
+        .background(EmptyView().sheet(isPresented: $model.showPaths) { PathReportView(model: model) })
+        .background(EmptyView().sheet(isPresented: $model.showProblems) { ProblemList(problems: model.problems) { model.showProblems = false } })
     }
 }

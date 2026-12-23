@@ -102,7 +102,7 @@ extension Sync {
         let roots = media + [traktor3, traktor4].compactMap { $0 } + [local]
         guard device.repository == repository, device.base == cache.snapshot,
               cache.repository == repository, cache.roots == roots.map({ $0.path }),
-              let files = device.files else { throw Failure("Check this setup online first.") }
+              let files = device.files.map(withoutFinderMetadata) else { throw Failure("Check this setup online first.") }
         for root in roots {
             guard try root.exists(), try root.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal == true,
                   try root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
@@ -120,7 +120,7 @@ extension Sync {
                 remaining.remove(key)
             }
             if kind == S_IFDIR {
-                for name in try fm.contentsOfDirectory(atPath: url.path) {
+                for name in try fm.contentsOfDirectory(atPath: url.path) where !isFinderMetadata(name) {
                     try visit(url.child(name), key + "/" + name)
                 }
             }
