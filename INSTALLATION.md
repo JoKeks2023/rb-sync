@@ -1,8 +1,8 @@
-# Build RB Sync for macOS
+# Install or build RB Sync for macOS
 
 ## Mac installer
 
-A local test package contains a single **RB Sync Installer.app**. Quit RB Sync from its menu bar before updating. Unzip the package, open the installer and review the Dock selection. **Installieren** copies all four applications into `~/Applications/RB Sync`. No administrator rights are needed. rclone, rekordbox and Traktor remain separate installations.
+Download the ZIP from [GitHub Releases](https://github.com/JoKeks2023/rb-sync/releases). It is notarized by Apple, built for Intel and Apple Silicon and contains a single **RB Sync Installer.app**. Quit RB Sync from its menu bar before updating. Unzip the package, open the installer and review the Dock selection. **Installieren** copies all four applications into `~/Applications/RB Sync`. No administrator rights are needed. rclone, rekordbox and Traktor remain separate installations.
 
 | Dock item | Action |
 | --- | --- |

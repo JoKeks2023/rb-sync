@@ -10,7 +10,9 @@ Sync rekordbox, Traktor Pro 3 / 4 and shared music folders through an external S
 
 `macOS 12+` &nbsp; `SwiftUI + CLI` &nbsp; `Pre-release` &nbsp; `MIT`
 
-[Build in Xcode](INSTALLATION.md) · [External SSD](#external-ssd) · [First sync](#first-sync) · [rclone](#rclone--beta) · [Dock launchers](#dock-launchers) · [v1 checklist](V1.md)
+**[Download for macOS](https://github.com/JoKeks2023/rb-sync/releases)** · [Website](https://jokeks2023.github.io/rb-sync/)
+
+[Install or build](INSTALLATION.md) · [External SSD](#external-ssd) · [First sync](#first-sync) · [rclone](#rclone--beta) · [Dock launchers](#dock-launchers) · [v1 checklist](V1.md)
 
 </div>
 
@@ -111,7 +113,7 @@ The browser login uses PKCE and a temporary loopback listener. Refresh tokens an
 
 ## First sync
 
-[Build the four apps in Xcode](INSTALLATION.md) and mount the same private NAS share on both Macs. Close rekordbox and Traktor. Start on the Mac that already has the set you want to transfer.
+[Install RB Sync](INSTALLATION.md#mac-installer) on both Macs and mount the same private NAS share. Close rekordbox and Traktor. Start on the Mac that already has the set you want to transfer.
 
 | In RB Sync | First Mac | Second Mac |
 | :--- | :--- | :--- |
