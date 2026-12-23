@@ -59,17 +59,18 @@ To repeat it:
 
 The previous private archive is `../RB-Sync-Installer-0.2.4.zip`. SHA-256 `6a290f4455d1a302265c1f0528133024aeb3fcd69e0f81d61ebe18dea3b1e933`. Apple Development signed, not notarized. Public distribution needs Developer ID signing and notarization. A Developer ID Application certificate is now in the keychain of the M5 Mac but has not been used for RB Sync.
 
-### Prepared for publication, not published
+### Publication
 
 - [RELEASE-NOTES.md](RELEASE-NOTES.md) is the release text. Suggested form: a GitHub prerelease, because Intel, macOS 12 and 13 and NAS interruptions are untested.
 - The website update is on local branch `codex/website-1.0`, based on `codex/rb-sync-website`, in the linked worktree `.build/website-1.0`. The live site is served from `gh-pages`, built with `npm run build:pages`. The download list comes from GitHub releases.
 - Pull request 1 was merged to main on 2026-12-23 as `93bf8c2`. Its tree equals the tested branch.
 - Developer ID build of (9) from that tree: `../RB-Sync-Installer-1.0.0-build9-unnotarized.zip`, SHA-256 `bbfa33dd5c931b0db47d37c337a28786da5f505b65acd697ed4b3c3a09b65300`. Universal, minimum macOS 12, hardened runtime, secure timestamps, no entitlements, no private paths in the raw bytes. Superseded by the notarized file below. Its rb-sync refused to transfer while rekordbox was open and completed a synthetic round trip on arm64 and under Rosetta after it was closed.
 - For that build the Release configuration temporarily had `CODE_SIGN_IDENTITY = "Developer ID Application"`, the team, `ENABLE_HARDENED_RUNTIME = YES` and `OTHER_CODE_SIGN_FLAGS = "--timestamp"`. Edit configuration `...0002`, not the first match in the file, then reopen the workspace. Check the flags with `codesign -dvv`.
-- **Release file:** `../RB-Sync-Installer-1.0.0-rc.1.zip`, 4,498,007 bytes, SHA-256 `d46ccc2de2360b2a93ec0296d179183b2eca1058ac3f22d3516004241f18ff3d`. Notarized by Apple on 2026-12-23 and stapled. Gatekeeper accepts the installer and all four embedded apps as Notarized Developer ID with a quarantine flag set. No private paths in the raw bytes. Not opened yet.
+- **Release file:** `../RB-Sync-Installer-1.0.0-rc.1.zip`, 4,498,007 bytes, SHA-256 `d46ccc2de2360b2a93ec0296d179183b2eca1058ac3f22d3516004241f18ff3d`. Notarized by Apple on 2026-12-23 and stapled. Gatekeeper accepts the installer and all four embedded apps as Notarized Developer ID with a quarantine flag set. No private paths in the raw bytes. Version (9) from this file replaced (8) on the M5 and opened with the existing settings intact. The installer window itself was not exercised.
 - Notarization uses the account signed in to Xcode, no password and no API key, by the owner's choice. The app from Xcode MCP was wrapped in an `.xcarchive` and uploaded with `xcodebuild -exportArchive` (method developer-id, destination upload, manual signing). `xcodebuild -exportNotarizedApp` returned the stapled app. This is distribution only. Builds and tests stay in Xcode MCP.
-- Suggested tag: `v1.0.0-rc.1` on `93bf8c2`, marked as a prerelease.
-- Order: open the notarized package once, tag, release, then deploy the website. Every step needs the owner's approval.
+- **Released 2026-12-23** as GitHub prerelease `v1.0.0-rc.1` on `93bf8c2`, approved by the owner. The public download matches the SHA-256 above and Gatekeeper accepts it.
+- The pre-push hook rejects merge commits created by GitHub because their committer is GitHub's own noreply address. Rebase local work onto the last pushed commit of the branch instead of skipping the hook.
+- The website is a separate step. `gh-pages` holds the build of `codex/website-1.0`. Check the live site before assuming it is deployed. Every publication needs the owner's approval.
 
 ## Code map and remaining v1 work
 
