@@ -24,7 +24,7 @@ const docs = repo + '/blob/main/'
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{home ? 'RB Sync – Downloads und Dokumentation für macOS' : 'RB Sync – ' + pages.find(([url]) => url === page)?.[1]}</title>
-    <meta name="description" content="rekordbox, Traktor und Musikordner über ein NAS zwischen Macs synchronisieren. Quellcode, Einrichtung, Wiederherstellung und Versionsverlauf." />
+    <meta name="description" content="rekordbox, Traktor und Musikordner über externe SSD oder NAS zwischen Macs synchronisieren. Quellcode, Einrichtung, Wiederherstellung und Versionsverlauf." />
     <link rel="icon" href={local('/rb.svg')} />
   </head>
   <body id="home">
@@ -46,7 +46,7 @@ const docs = repo + '/blob/main/'
         <h2>Übersicht</h2>
         <div class="content">
           <h3>DJ-Bibliotheken zwischen Macs synchronisieren</h3>
-          <p>RB Sync speichert deine rekordbox-Bibliothek, optionale Traktor-Ordner und Musik gemeinsam auf dem NAS. Der zweite Mac lädt diese Version als lokale Kopie. Der erste Mac kann dabei ausgeschaltet bleiben.</p>
+          <p>RB Sync speichert deine rekordbox-Bibliothek, optionale Traktor-Ordner und Musik als eine Version auf einer externen SSD oder dem NAS. Der zweite Mac lädt diese Version als lokale Kopie. Der erste Mac kann dabei ausgeschaltet bleiben.</p>
           <div class="flex flex-wrap gap-2">
             <a class="button primary" href={local('/downloads/')}>
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 1v9M4 6l4 4 4-4M2 10v4h12v-4"/></svg>
@@ -62,11 +62,20 @@ const docs = repo + '/blob/main/'
         <h2>Downloads</h2>
         <Feed client:load view="downloads" compact={home} />
         {home && <a class="more" href={local('/downloads/')}>Alle Versionen und Installation →</a>}
+        <h2>Installation</h2>
+        <div class="content">
+          <ol>
+            <li>RB Sync über das Menüleisten-Symbol beenden, falls es läuft.</li>
+            <li>ZIP des Releases entpacken und <strong>RB Sync Installer</strong> öffnen.</li>
+            <li>Dock-Symbole auswählen und <strong>Installieren</strong> klicken. RB Sync und die drei Launcher landen in <code>~/Applications/RB Sync</code>. Administratorrechte sind nicht nötig.</li>
+          </ol>
+          <p>Vor dem nächsten Publish beide Macs aktualisieren. Einstellungen und vorhandene Versionen bleiben erhalten.</p>
+        </div>
         <h2>Entwicklungsstand</h2>
         <div class="content">
           <a href={repo + '/archive/refs/heads/main.zip'}>Quellcode von main (ZIP) ↓</a>
           <p>Zum Selbstbauen mit Xcode.</p>
-          <h4>Installation</h4>
+          <h4>Selbst bauen</h4>
           <ol>
             <li>ZIP entpacken und <code>RBSync.xcodeproj</code> in Xcode öffnen.</li>
             <li>Schema <strong>RBSync</strong> und <strong>My Mac</strong> wählen. Mit <kbd>⌘B</kbd> bauen.</li>
@@ -81,7 +90,17 @@ const docs = repo + '/blob/main/'
         <h2>Dokumentation</h2>
         <p class="note warning">Nur auf einem Mac gleichzeitig arbeiten. Vor dem Sync beide DJ-Apps auf beiden Macs schließen. Zuerst mit Kopien testen und ein separates Backup behalten.</p>
         <details open>
-          <summary>Einrichtung</summary>
+          <summary>Einrichtung mit externer SSD</summary>
+          <ol>
+            <li>Auf dem ersten Mac <strong>External SSD…</strong> wählen, auf der SSD einen leeren Ordner anlegen und mit <strong>Create</strong> bestätigen. Musikordner mit <strong>Add Folder…</strong> hinzufügen.</li>
+            <li><strong>Publish</strong> und danach <strong>Verify</strong> ausführen. Die SSD über das Auswurfsymbol in RB Sync auswerfen.</li>
+            <li>Auf dem zweiten Mac <strong>External SSD…</strong> und denselben Ordner wählen. Alle Musikordner mit gleichem Namen und gleichem Pfad hinzufügen.</li>
+            <li>In leere Ziele mit <strong>Pull</strong> laden. Liegt dort schon eine Bibliothek, ersetzt <strong>Import latest…</strong> sie und behält die alten Ordner als <code>RB-Backup-*</code>. Mit <strong>Verify</strong> abschließen.</li>
+          </ol>
+          <p>APFS ist empfohlen, exFAT funktioniert auch. RB Sync formatiert nie. Bricht das Kopieren ab, dieselbe SSD wieder am selben Mac anschließen. RB Sync prüft die vorhandenen Daten und setzt fort.</p>
+        </details>
+        <details open={!home}>
+          <summary>Einrichtung mit NAS</summary>
           <ol>
             <li>NAS auf beiden Macs im Finder einbinden. Auf dem ersten Mac einen leeren NAS-Ordner wählen und einmal <strong>Initialize</strong> ausführen.</li>
             <li>Auf dem zweiten Mac dieselbe Freigabe auswählen. Die Initialisierung überspringen.</li>
@@ -93,18 +112,25 @@ const docs = repo + '/blob/main/'
           <p>Absolute Musikpfade wie <code>/Volumes/DJ/Tracks</code> identisch halten. RB Sync schreibt Datenbankverweise nicht um.</p>
         </details>
         <details open={!home}>
+          <summary>Musikpfade vor dem Start prüfen</summary>
+          <p>Vor dem Öffnen von rekordbox oder Traktor prüft RB Sync, ob die Titel auf diesem Mac vorhanden sind. <strong>Paths…</strong> startet dieselbe Prüfung jederzeit. Es wird nichts verändert.</p>
+          <p>Die Datenbank von rekordbox ist verschlüsselt. Dafür in rekordbox <strong>File → Export Collection in xml format</strong> wählen und die Datei als <code>rekordbox.xml</code> oben in einen Musikordner legen. Nach Änderungen neu exportieren. Ohne aktuellen Export meldet RB Sync <strong>Not verified</strong>.</p>
+          <p>Die Prüfung zeigt, ob Dateien vorhanden sind, nicht ob sie abspielbar sind.</p>
+        </details>
+        <details open={!home}>
           <summary>Synchronisieren mit Publish und Pull</summary>
           <p>Nach dem Schließen der DJ-Apps warten, bis alle Schreibvorgänge beendet sind. Auf dem ersten Mac <strong>Publish</strong> wählen und auf die Snapshot-ID warten. Auf dem zweiten Mac mit <strong>Pull</strong> laden. Unter <strong>Status</strong> prüfen, ob Base und HEAD übereinstimmen. Anschließend die Wiedergabe testen.</p>
           <p>Vor der nächsten Sitzung <strong>Sync Now</strong> im Menü der App ausführen. Erst nach erfolgreichem Abschluss die DJ-Software öffnen.</p>
         </details>
         <details open={!home}>
           <summary>Backup und Wiederherstellung</summary>
-          <p>Jede Version ist eine vollständige Kopie. Genügend Platz für Verlauf und Backups einplanen. Auf dem NAS liegen die Dateien unverschlüsselt.</p>
+          <p>Jede Version enthält den kompletten Stand. Unveränderte Titel werden nicht erneut hochgeladen. Genügend Platz für Verlauf und Backups einplanen, RB Sync löscht beides nie selbst. Auf SSD und NAS liegen die Dateien unverschlüsselt.</p>
           <p>Vor dem Wiederherstellen alle lokalen Ordner separat sichern. In <strong>History</strong> die Version prüfen. <strong>Restore</strong> ersetzt alle ausgewählten Ordner und behält die vorherigen daneben als <code>RB-Backup-*</code>. Erst nach Prüfung mit <strong>Publish</strong> als neuen Stand veröffentlichen.</p>
         </details>
         <details open={!home}>
           <summary>Fehler und Konflikte</summary>
           <p><strong>NAS nicht erreichbar:</strong> Freigabe und Zugriffsrechte prüfen. Bei fehlender Verbindung nicht erneut initialisieren.</p>
+          <p><strong>Mehrere Probleme gemeldet:</strong> <strong>Show All…</strong> zeigt alle betroffenen Dateien auf einmal, bevor etwas kopiert wird. RB Sync benennt keine Dateien um, weil rekordbox und Traktor sie sonst nicht mehr finden.</p>
           <p><strong>Beide Macs geändert:</strong> Beide Kopien unabhängig sichern. RB Sync führt Änderungen nicht zusammen. Den Verlauf vergleichen und erst dann eine Version wiederherstellen.</p>
         </details>
       </section>
@@ -116,13 +142,14 @@ const docs = repo + '/blob/main/'
         <table>
           <tbody>
             <tr><th>System</th><td>macOS 12 oder neuer</td></tr>
-            <tr><th>Apple Silicon</th><td>Lokaler Test mit Testdaten</td></tr>
-            <tr><th>Intel</th><td>Ungeprüft</td></tr>
+            <tr><th>Apple Silicon</th><td>Getestet mit Testdaten</td></tr>
+            <tr><th>Intel</th><td>Nur unter Rosetta geprüft</td></tr>
             <tr><th>DJ-Software</th><td>rekordbox, Traktor Pro 3 / 4</td></tr>
-            <tr><th>Speicher</th><td>Lokales APFS und NAS</td></tr>
+            <tr><th>Speicher</th><td>Externe SSD (APFS, exFAT), NAS (SMB)</td></tr>
+            <tr><th>Beta</th><td>rclone, Google Drive, OneDrive</td></tr>
           </tbody>
         </table>
-        <p class="note">Tests mit macOS 12 und 13, SMB-Freigaben und echter rekordbox-Wiedergabe stehen noch aus.</p>
+        <p class="note">Tests mit Intel-Macs, macOS 12 und 13, Verbindungsabbrüchen am NAS und echten Cloud-Konten stehen noch aus.</p>
       </section>
       {home && <Changelog compact />}
       {!home && <section>
