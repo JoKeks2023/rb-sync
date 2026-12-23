@@ -70,6 +70,7 @@ The previous private archive is `../RB-Sync-Installer-0.2.4.zip`. SHA-256 `6a290
 - Notarization uses the account signed in to Xcode, no password and no API key, by the owner's choice. The app from Xcode MCP was wrapped in an `.xcarchive` and uploaded with `xcodebuild -exportArchive` (method developer-id, destination upload, manual signing). `xcodebuild -exportNotarizedApp` returned the stapled app. This is distribution only. Builds and tests stay in Xcode MCP.
 - **Released 2026-12-23** as GitHub prerelease `v1.0.0-rc.1` on `93bf8c2`, approved by the owner. The public download matches the SHA-256 above and Gatekeeper accepts it.
 - The pre-push hook rejects merge commits created by GitHub because their committer is GitHub's own noreply address. Rebase local work onto the last pushed commit of the branch instead of skipping the hook.
+- Homebrew: the tap [homebrew-rb-sync](https://github.com/JoKeks2023/homebrew-rb-sync) installs the release ZIP as a cask. Local clone in `.build/homebrew-rb-sync`. After each release update `version`, `sha256` and its README, then test with `--appdir` pointing to a temporary folder. Remove the livecheck skip with the first stable release.
 - The website was deployed on 2026-12-23 as `40b1444` on `gh-pages`, built from `codex/website-1.0` at `b189b55`. The live pages were checked. In zsh write `"${commit}:refs/heads/gh-pages"`, because `$commit:r` is a modifier and garbles the refspec. Every publication needs the owner's approval.
 
 ## Code map and remaining v1 work

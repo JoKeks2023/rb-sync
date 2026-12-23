@@ -15,6 +15,16 @@ By default the main app and RB launcher are selected. Clear every checkbox to le
 
 When updating a recognized installation, the previous app folder goes to Trash after replacement. Extra files block replacement. The installer does not copy, delete or synchronize music or modify library settings. Existing RB Sync preferences still apply when opening the installed app.
 
+### Homebrew
+
+```sh
+brew tap JoKeks2023/rb-sync
+brew trust --cask jokeks2023/rb-sync/rb-sync
+brew install --cask rb-sync
+```
+
+Homebrew asks for the trust step because this is not an official tap. It puts the four apps into `/Applications/RB Sync` without opening the installer. Use either Homebrew or the installer on a Mac. When switching, move the other `RB Sync` folder to the Trash. Settings are kept. Quit RB Sync, rekordbox and Traktor before `brew upgrade`.
+
 Development-signed builds are local test artifacts. Do not distribute them as notarized releases.
 
 ## Xcode

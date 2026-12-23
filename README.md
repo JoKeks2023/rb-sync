@@ -10,7 +10,7 @@ Sync rekordbox, Traktor Pro 3 / 4 and shared music folders through an external S
 
 `macOS 12+` &nbsp; `SwiftUI + CLI` &nbsp; `Pre-release` &nbsp; `MIT`
 
-**[Download for macOS](https://github.com/JoKeks2023/rb-sync/releases)** · [Website](https://jokeks2023.github.io/rb-sync/)
+**[Download for macOS](https://github.com/JoKeks2023/rb-sync/releases)** · [Homebrew](INSTALLATION.md#homebrew) · [Website](https://jokeks2023.github.io/rb-sync/)
 
 [Install or build](INSTALLATION.md) · [External SSD](#external-ssd) · [First sync](#first-sync) · [rclone](#rclone--beta) · [Dock launchers](#dock-launchers) · [v1 checklist](V1.md)
 
