@@ -5,7 +5,7 @@ Start here if taking over the local v1 work. Music path validation is implemente
 ## Find the right checkout first
 
 - The app lives on local branch `codex/v1-prep` in the linked worktree `.build/v1-prep` under the outer checkout. The outer checkout is a separate website branch with uncommitted changes. Leave it intact. Run `git worktree list`, then check `git status -sb` and `git log -5 --oneline` inside the app worktree. Do not clean the outer build directory. It contains the app worktree and private packages.
-- The latest tested source is **1.0.0 (7)** at `65af10d`, with a Release package built from the same source. `d865967` contains the path check and transfer hardening. The previous package is **0.2.4 (6)** at `dca8fd1`. `2ff0f48` is the 0.2.1 installer revision. Use `git show <revision>:<file>` for comparison without switching branches. A fresh clone of JoKeks2023/rb-sync may lack this local work.
+- The latest tested source is **1.0.0 (8)** at `88d9e49`. The Release package comes from `0081633`, which only adds a linker setting. `d865967` contains the path check and transfer hardening. The previous package is **0.2.4 (6)** at `dca8fd1`. `2ff0f48` is the 0.2.1 installer revision. Use `git show <revision>:<file>` for comparison without switching branches. A fresh clone of JoKeks2023/rb-sync may lack this local work.
 - Local v1 preparation only. Do not push, merge, publish a release, replace an installation or distribute a development-signed build by default. Windows is deferred. Keep macOS 12 as the deployment target, with macOS 13.7.7 and 27 as priority systems.
 - Before **every** commit, push or merge follow [CONTRIBUTING](CONTRIBUTING.md). Check the diff, staged files, author and committer aliases, GitHub noreply addresses, binaries and history being shared. Run `git diff --cached --check` and `.githooks/check`. Keep personal paths, disk labels, hostnames, raw logs, credentials, signing identities and libraries out of Git.
 
@@ -44,13 +44,17 @@ SSD behavior is described under [transfer controls](README.md#transfer-controls)
 
 ### Build the release candidate
 
-**Done** on 2026-12-22 from `91e0d4a`: `../RB-Sync-Installer-1.0.0.zip`, SHA-256 `d5394baf579b59c0413a220bd401bb2d8d208844e019a9407a16e1475b075da0`. Universal, minimum macOS 12, 1.0.0 (7), no personal paths, no entitlements. Apple Development signed with the 0.2.4 certificate, not notarized. The Release rb-sync completed init, push, pull and verify with synthetic data on arm64 and under Rosetta. The packaged app and installer have not been opened or installed yet.
+**Current package**, built 2026-12-23 from `0081633`: `../RB-Sync-Installer-1.0.0-build8.zip`, SHA-256 `ede33dfab755f9b1130f5e807c3b4808914a55a5862b0109fc52512961f32c8c`. 1.0.0 (8), universal, minimum macOS 12, no entitlements, signed like the previous one, not notarized. A byte search finds no user name or home path. The Release rb-sync published, verified and pulled tracks with invisible and special characters over an exFAT image on arm64 and under Rosetta. The package has not been installed or opened yet.
+
+**Do not distribute (7) or older.** Their debug symbols contain local build paths with the user name. The earlier note about no personal paths was wrong: plain `strings -a` skips the symbol table on macOS. Search the raw bytes with `LC_ALL=C grep -aci` instead. Release now links with `-Wl,-S`.
+
+Previous package, 2026-12-22 from `91e0d4a`: `../RB-Sync-Installer-1.0.0.zip`, SHA-256 `d5394baf579b59c0413a220bd401bb2d8d208844e019a9407a16e1475b075da0`. Universal, minimum macOS 12, 1.0.0 (7), no entitlements. Apple Development signed with the 0.2.4 certificate, not notarized. The Release rb-sync completed init, push, pull and verify with synthetic data on arm64 and under Rosetta. The owner installed it and reported the exFAT name error.
 
 To repeat it:
 
 1. Start from a clean tree. Temporarily set the scheme's LaunchAction to Release. Close and reopen the workspace through Xcode MCP after editing the project file. Otherwise Xcode may build with the old settings. For local signing, temporarily set the identity and team in the project's Release configuration. Use the certificate that signed the 0.2.4 package. Never commit either change.
 2. Build with `BuildProject`. Release does not set ONLY_ACTIVE_ARCH, and ARCHS resolves to arm64 and x86_64. Confirm the result with `lipo -archs` for the installer, the app, all three launchers and rb-sync.
-3. Check the signatures, minimum macOS 12, version 1.0.0 (7) and embedded personal paths with `strings`. Package with ditto next to the older archives, record the SHA-256 here, then revert the temporary changes.
+3. Check the signatures, minimum macOS 12, the version and embedded personal paths with a raw byte search. Package with ditto next to the older archives, record the SHA-256 here, then revert the temporary changes.
 4. Launch the packaged app only in an isolated profile. Installing it needs a separate approval.
 
 The previous private archive is `../RB-Sync-Installer-0.2.4.zip`. SHA-256 `6a290f4455d1a302265c1f0528133024aeb3fcd69e0f81d61ebe18dea3b1e933`. Apple Development signed, not notarized. Public distribution needs Developer ID signing and notarization. A Developer ID Application certificate is now in the keychain of the M5 Mac but has not been used for RB Sync.
