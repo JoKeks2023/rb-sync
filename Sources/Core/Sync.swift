@@ -792,6 +792,7 @@ public struct Sync {
         func summary(_ snapshot: Snapshot) throws -> String {
             let hash = snapshot.treeDigest
             var lines = ["HEAD \(snapshot.id.uuidString.prefix(8)) · SHA-256 \(hash.prefix(12))…"]
+            let storage = directSSD ? "SSD" : cloud == nil ? "NAS" : "cloud"
             var otherDevices = 0
             if try confirmations.exists() {
                 let peers = try fm.contentsOfDirectory(atPath: confirmations.path)
@@ -806,9 +807,9 @@ public struct Sync {
                     let same = stamp.snapshot == snapshot.id && stamp.digest == hash
                     let status: String
                     if !same { status = "older or different snapshot" }
-                    else if stamp.audit == false { status = "NAS check failed" }
+                    else if stamp.audit == false { status = storage + " check failed" }
                     else if !stamp.matches { status = "local differences" }
-                    else { status = stamp.audit == true ? (cloud == nil ? "local + NAS verified" : "local + cloud verified") : "local matched HEAD" }
+                    else { status = stamp.audit == true ? "local + \(storage) verified" : "local matched HEAD" }
                     lines.append("\(label) · \(status) · \(stamp.checked.formatted())")
                     let moved = (stamp.folders ?? [:]).filter { mediaDigests[$0.key] != nil && mediaDigests[$0.key] != $0.value }.keys
                     if peer != device.device, !moved.isEmpty {

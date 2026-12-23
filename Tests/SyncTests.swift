@@ -1170,7 +1170,12 @@ extension SyncTests {
                 let name = url.lastPathComponent.hasSuffix("-0") ? "song.wav" : "master.db"
                 XCTAssertEqual(try Data(contentsOf: url.child(name)), Data([1]))
             }
-            try ssd.transfer(b, ["verify"], folder: folder)
+            var output = ""
+            var reporting = b
+            reporting.report = { output = $0 }
+            try ssd.transfer(reporting, ["verify"], folder: folder)
+            XCTAssertTrue(output.contains("local + SSD verified"), output)
+            XCTAssertFalse(output.contains("NAS"), output)
             try writeVersion(studio, 3)
             try ssd.transfer(b, ["onMount"], folder: folder)
             try ssd.transfer(a, ["onMount"], folder: folder)

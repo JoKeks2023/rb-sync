@@ -40,7 +40,7 @@ Publish once to seed the NAS. Each subsequent snapshot lists the complete setup 
 
 1. Close the DJ apps, publish on the first Mac and pull on the second.
 2. Run **Verify** on each Mac. It reads the complete current setup locally and from the NAS. Use it before a gig or whenever storage integrity is in doubt.
-3. Open **Status**. Look for the same HEAD and **local + NAS verified** for both device IDs. Check the timestamps. A routine sync reports **local matched HEAD** when it has checked just the local tree against the manifest.
+3. Open **Status**. Look for the same HEAD and **local + NAS verified** (or **local + SSD verified**) for both device IDs. Check the timestamps. A routine sync reports **local matched HEAD** when it has checked just the local tree against the manifest.
 
 These are last-known checks. An offline Mac can change after its last report. A failed verification leaves your libraries in place. Preserve both copies and investigate differences before restoring.
 
