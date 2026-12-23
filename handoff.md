@@ -5,7 +5,7 @@ Start here if taking over the local v1 work. Music path validation is implemente
 ## Find the right checkout first
 
 - The app lives on local branch `codex/v1-prep` in the linked worktree `.build/v1-prep` under the outer checkout. The outer checkout is a separate website branch with uncommitted changes. Leave it intact. Run `git worktree list`, then check `git status -sb` and `git log -5 --oneline` inside the app worktree. Do not clean the outer build directory. It contains the app worktree and private packages.
-- The source is now **1.0.0 (9)**. It only corrects the storage name in verification messages and has no package yet. The last run with disk images was **1.0.0 (8)** at `88d9e49`. The (8) Release package comes from `0081633`, which only adds a linker setting. `d865967` contains the path check and transfer hardening. The previous package is **0.2.4 (6)** at `dca8fd1`. `2ff0f48` is the 0.2.1 installer revision. Use `git show <revision>:<file>` for comparison without switching branches. A fresh clone of JoKeks2023/rb-sync may lack this local work.
+- The source is now **1.0.0 (9)**. It only corrects the storage name in verification messages. The last run with disk images was **1.0.0 (8)** at `88d9e49`. The (8) Release package comes from `0081633`, which only adds a linker setting. `d865967` contains the path check and transfer hardening. The previous package is **0.2.4 (6)** at `dca8fd1`. `2ff0f48` is the 0.2.1 installer revision. Use `git show <revision>:<file>` for comparison without switching branches. A fresh clone of JoKeks2023/rb-sync may lack this local work.
 - Local v1 preparation only. Do not push, merge, publish a release, replace an installation or distribute a development-signed build by default. Windows is deferred. Keep macOS 12 as the deployment target, with macOS 13.7.7 and 27 as priority systems.
 - Before **every** commit, push or merge follow [CONTRIBUTING](CONTRIBUTING.md). Check the diff, staged files, author and committer aliases, GitHub noreply addresses, binaries and history being shared. Run `git diff --cached --check` and `.githooks/check`. Keep personal paths, disk labels, hostnames, raw logs, credentials, signing identities and libraries out of Git.
 
@@ -63,8 +63,11 @@ The previous private archive is `../RB-Sync-Installer-0.2.4.zip`. SHA-256 `6a290
 
 - [RELEASE-NOTES.md](RELEASE-NOTES.md) is the release text. Suggested form: a GitHub prerelease, because Intel, macOS 12 and 13 and NAS interruptions are untested.
 - The website update is on local branch `codex/website-1.0`, based on `codex/rb-sync-website`, in the linked worktree `.build/website-1.0`. The live site is served from `gh-pages`, built with `npm run build:pages`. The download list comes from GitHub releases.
-- A pull request text for main is in the ignored local file `.build/pr-1.0.0.md` inside the app worktree.
-- Order: merge to main, build with Developer ID, notarize, check for private data, tag, release, then deploy the website. Notarization uploads the app to Apple. Every step needs the owner's approval.
+- Pull request 1 was merged to main on 2026-12-23 as `93bf8c2`. Its tree equals the tested branch.
+- Developer ID build of (9) from that tree: `../RB-Sync-Installer-1.0.0-build9-unnotarized.zip`, SHA-256 `bbfa33dd5c931b0db47d37c337a28786da5f505b65acd697ed4b3c3a09b65300`. Universal, minimum macOS 12, hardened runtime, secure timestamps, no entitlements, no private paths in the raw bytes. **Not notarized, not opened.** The Release rb-sync correctly refused to transfer while rekordbox was open, so its synthetic round trip is still pending.
+- For that build the Release configuration temporarily had `CODE_SIGN_IDENTITY = "Developer ID Application"`, the team, `ENABLE_HARDENED_RUNTIME = YES` and `OTHER_CODE_SIGN_FLAGS = "--timestamp"`. Edit configuration `...0002`, not the first match in the file, then reopen the workspace. Check the flags with `codesign -dvv`.
+- Before release: close the DJ apps, run the suite with disk images and the round trip, notarize, staple, zip again and record the new SHA-256.
+- Order: notarize, check for private data, tag, release, then deploy the website. Notarization uploads the app to Apple. Every step needs the owner's approval.
 
 ## Code map and remaining v1 work
 
