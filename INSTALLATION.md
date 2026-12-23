@@ -1,8 +1,8 @@
-# Build RB Sync for macOS
+# Install or build RB Sync for macOS
 
 ## Mac installer
 
-A local test package contains a single **RB Sync Installer.app**. Quit RB Sync from its menu bar before updating. Unzip the package, open the installer and review the Dock selection. **Installieren** copies all four applications into `~/Applications/RB Sync`. No administrator rights are needed. rclone, rekordbox and Traktor remain separate installations.
+Download the ZIP from [GitHub Releases](https://github.com/JoKeks2023/rb-sync/releases). It is notarized by Apple, built for Intel and Apple Silicon and contains a single **RB Sync Installer.app**. Quit RB Sync from its menu bar before updating. Unzip the package, open the installer and review the Dock selection. **Installieren** copies all four applications into `~/Applications/RB Sync`. No administrator rights are needed. rclone, rekordbox and Traktor remain separate installations.
 
 | Dock item | Action |
 | --- | --- |
@@ -14,6 +14,16 @@ A local test package contains a single **RB Sync Installer.app**. Quit RB Sync f
 By default the main app and RB launcher are selected. Clear every checkbox to leave the Dock alone. Selected entries are added or repointed to the installed apps. Existing unselected entries stay as they are. The Dock may restart briefly. If macOS prevents changes, choose **Im Finder zeigen** and drag the launchers to the Dock manually. Keep the four apps together. The original DJ app icons still bypass RB Sync.
 
 When updating a recognized installation, the previous app folder goes to Trash after replacement. Extra files block replacement. The installer does not copy, delete or synchronize music or modify library settings. Existing RB Sync preferences still apply when opening the installed app.
+
+### Homebrew
+
+```sh
+brew tap JoKeks2023/rb-sync
+brew trust --cask jokeks2023/rb-sync/rb-sync
+brew install --cask rb-sync
+```
+
+Homebrew asks for the trust step because this is not an official tap. It puts the four apps into `/Applications/RB Sync` without opening the installer. Use either Homebrew or the installer on a Mac. When switching, move the other `RB Sync` folder to the Trash. Settings are kept. Quit RB Sync, rekordbox and Traktor before `brew upgrade`.
 
 Development-signed builds are local test artifacts. Do not distribute them as notarized releases.
 

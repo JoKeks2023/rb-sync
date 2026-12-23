@@ -5,7 +5,7 @@ Start here if taking over the local v1 work. Music path validation is implemente
 ## Find the right checkout first
 
 - The app lives on local branch `codex/v1-prep` in the linked worktree `.build/v1-prep` under the outer checkout. The outer checkout is a separate website branch with uncommitted changes. Leave it intact. Run `git worktree list`, then check `git status -sb` and `git log -5 --oneline` inside the app worktree. Do not clean the outer build directory. It contains the app worktree and private packages.
-- The source is now **1.0.0 (9)**. It only corrects the storage name in verification messages and has no package yet. The last run with disk images was **1.0.0 (8)** at `88d9e49`. The (8) Release package comes from `0081633`, which only adds a linker setting. `d865967` contains the path check and transfer hardening. The previous package is **0.2.4 (6)** at `dca8fd1`. `2ff0f48` is the 0.2.1 installer revision. Use `git show <revision>:<file>` for comparison without switching branches. A fresh clone of JoKeks2023/rb-sync may lack this local work.
+- The source is now **1.0.0 (9)**. It only corrects the storage name in verification messages. The (8) Release package comes from `0081633`, which only adds a linker setting. `d865967` contains the path check and transfer hardening. The previous package is **0.2.4 (6)** at `dca8fd1`. `2ff0f48` is the 0.2.1 installer revision. Use `git show <revision>:<file>` for comparison without switching branches. A fresh clone of JoKeks2023/rb-sync may lack this local work.
 - Local v1 preparation only. Do not push, merge, publish a release, replace an installation or distribute a development-signed build by default. Windows is deferred. Keep macOS 12 as the deployment target, with macOS 13.7.7 and 27 as priority systems.
 - Before **every** commit, push or merge follow [CONTRIBUTING](CONTRIBUTING.md). Check the diff, staged files, author and committer aliases, GitHub noreply addresses, binaries and history being shared. Run `git diff --cached --check` and `.githooks/check`. Keep personal paths, disk labels, hostnames, raw logs, credentials, signing identities and libraries out of Git.
 
@@ -38,7 +38,7 @@ The owner approved small temporary disk images for the tests on 2026-12-22. Six 
 
 Running the shared scheme uses the isolated profile `RB_SYNC_PROFILE=Development`. Keep that variable. Without it a development build opens the owner's real preferences and could sync real libraries. Set synthetic paths in the profile and point `app-rekordbox` to a stand-in app whose name contains rekordbox.
 
-**Last run:** 99 tests, 98 passed, 0 failed, 1 skipped, disk images enabled, Xcode MCP, 1.0.0 (8). The tests exercise the core directly. The app was also run with synthetic data, see [V1.md](V1.md). Not exercised by hand: **Open Anyway**, the suppression box, expanded categories, offline launch and the RB and T3 launchers. Background clicks do not reach sheets while the window is on another Space, so this needs the owner or a free screen. Hardware disconnects, GUI mount notifications, power loss and physical exFAT disks remain unverified.
+**Last run:** 99 tests, 98 passed, 0 failed, 1 skipped, disk images enabled, Xcode MCP, 1.0.0 (9), 2026-12-23. The tests exercise the core directly. The app was also run with synthetic data, see [V1.md](V1.md). Not exercised by hand: **Open Anyway**, the suppression box, expanded categories, offline launch and the RB and T3 launchers. Background clicks do not reach sheets while the window is on another Space, so this needs the owner or a free screen. Hardware disconnects, GUI mount notifications, power loss and physical exFAT disks remain unverified.
 
 SSD behavior is described under [transfer controls](README.md#transfer-controls) and [SSD recovery](ARCHITECTURE.md#ssd-copy-recovery). The app deliberately leaves partial files alone. After journal recovery use Status and explicitly resume if offered.
 
@@ -59,12 +59,19 @@ To repeat it:
 
 The previous private archive is `../RB-Sync-Installer-0.2.4.zip`. SHA-256 `6a290f4455d1a302265c1f0528133024aeb3fcd69e0f81d61ebe18dea3b1e933`. Apple Development signed, not notarized. Public distribution needs Developer ID signing and notarization. A Developer ID Application certificate is now in the keychain of the M5 Mac but has not been used for RB Sync.
 
-### Prepared for publication, not published
+### Publication
 
 - [RELEASE-NOTES.md](RELEASE-NOTES.md) is the release text. Suggested form: a GitHub prerelease, because Intel, macOS 12 and 13 and NAS interruptions are untested.
 - The website update is on local branch `codex/website-1.0`, based on `codex/rb-sync-website`, in the linked worktree `.build/website-1.0`. The live site is served from `gh-pages`, built with `npm run build:pages`. The download list comes from GitHub releases.
-- A pull request text for main is in the ignored local file `.build/pr-1.0.0.md` inside the app worktree.
-- Order: merge to main, build with Developer ID, notarize, check for private data, tag, release, then deploy the website. Notarization uploads the app to Apple. Every step needs the owner's approval.
+- Pull request 1 was merged to main on 2026-12-23 as `93bf8c2`. Its tree equals the tested branch.
+- Developer ID build of (9) from that tree: `../RB-Sync-Installer-1.0.0-build9-unnotarized.zip`, SHA-256 `bbfa33dd5c931b0db47d37c337a28786da5f505b65acd697ed4b3c3a09b65300`. Universal, minimum macOS 12, hardened runtime, secure timestamps, no entitlements, no private paths in the raw bytes. Superseded by the notarized file below. Its rb-sync refused to transfer while rekordbox was open and completed a synthetic round trip on arm64 and under Rosetta after it was closed.
+- For that build the Release configuration temporarily had `CODE_SIGN_IDENTITY = "Developer ID Application"`, the team, `ENABLE_HARDENED_RUNTIME = YES` and `OTHER_CODE_SIGN_FLAGS = "--timestamp"`. Edit configuration `...0002`, not the first match in the file, then reopen the workspace. Check the flags with `codesign -dvv`.
+- **Release file:** `../RB-Sync-Installer-1.0.0-rc.1.zip`, 4,498,007 bytes, SHA-256 `d46ccc2de2360b2a93ec0296d179183b2eca1058ac3f22d3516004241f18ff3d`. Notarized by Apple on 2026-12-23 and stapled. Gatekeeper accepts the installer and all four embedded apps as Notarized Developer ID with a quarantine flag set. No private paths in the raw bytes. Version (9) from this file replaced (8) on the M5 and opened with the existing settings intact. The installer window itself was not exercised.
+- Notarization uses the account signed in to Xcode, no password and no API key, by the owner's choice. The app from Xcode MCP was wrapped in an `.xcarchive` and uploaded with `xcodebuild -exportArchive` (method developer-id, destination upload, manual signing). `xcodebuild -exportNotarizedApp` returned the stapled app. This is distribution only. Builds and tests stay in Xcode MCP.
+- **Released 2026-12-23** as GitHub prerelease `v1.0.0-rc.1` on `93bf8c2`, approved by the owner. The public download matches the SHA-256 above and Gatekeeper accepts it.
+- The pre-push hook rejects merge commits created by GitHub because their committer is GitHub's own noreply address. Rebase local work onto the last pushed commit of the branch instead of skipping the hook.
+- Homebrew: the tap [homebrew-rb-sync](https://github.com/JoKeks2023/homebrew-rb-sync) installs the release ZIP as a cask. Local clone in `.build/homebrew-rb-sync`. After each release update `version`, `sha256` and its README, then test with `--appdir` pointing to a temporary folder. Remove the livecheck skip with the first stable release.
+- The website was deployed on 2026-12-23 as `40b1444` on `gh-pages`, built from `codex/website-1.0` at `b189b55`. The live pages were checked. In zsh write `"${commit}:refs/heads/gh-pages"`, because `$commit:r` is a modifier and garbles the refspec. Every publication needs the owner's approval.
 
 ## Code map and remaining v1 work
 
