@@ -1,31 +1,38 @@
-# RB Sync 1.0.0 · Draft release notes
+<!-- Draft, not released. Everything below this comment is the GitHub release text. The website shows it as plain text, so avoid bold text and links. Check it against the final package. -->
+RB Sync copies a complete rekordbox and Traktor setup, including music, from one Mac to another. This is the first public build and a preview. Keep an independent backup and test playback before a gig.
 
-**Not released.** This draft describes the source, not a published build. Check every statement against the final package before use.
+What it does
 
-## New since 0.2.4
+- Saves the whole setup as one version on an external SSD or a NAS share. The other Mac loads it as a local copy.
+- Copies only changed files after the first transfer and checks every file with SHA-256.
+- Resumes an interrupted SSD copy after reconnecting the same disk to the same Mac.
+- Keeps the history. Replaced folders stay next to the new ones as RB-Backup folders.
+- Checks before opening rekordbox or Traktor whether the referenced tracks exist on this Mac. rekordbox needs a current XML export for this.
+- Lists unreadable files, links and names the disk cannot store together before anything is copied. Files are never renamed.
+- Stops with a conflict if both Macs changed. Nothing is merged or overwritten silently.
 
-- **Music paths.** Before opening rekordbox or Traktor, RB Sync checks whether the referenced tracks exist on this Mac. rekordbox needs a current XML export. See [Music paths before launch](README.md#music-paths-before-launch).
-- **Clearer conflicts.** Messages name the folders that changed and say when a simple Pull is enough.
-- **Status** reports a different absolute media path on another Mac, an existing publication lock and retained local backups.
-- **Safer commits.** Data is flushed to disk before each commit point. Damaged index or state files stop the app instead of being replaced.
-- **exFAT publication.** Finalization no longer depends on a rename call that exFAT rejects.
-- **File names on exFAT.** Names with special or invisible characters are no longer rejected. They are stored unchanged.
-- **All problems at once.** Unreadable files, links and unusable names are listed together before anything is copied.
-- **Less copying.** Unchanged tracks are cloned between local APFS folders.
-- Finder's `.DS_Store` files no longer cause conflicts. A pending automatic publication survives an app restart.
+Install
 
-## Before updating
+1. Quit RB Sync from its menu bar if it is running.
+2. Unzip the download and open RB Sync Installer.
+3. Choose the Dock items and click Installieren. The apps go to Applications/RB Sync in your home folder.
 
-Update both Macs before publishing. Keep an independent backup. Existing repositories and settings stay in place.
+Update both Macs before publishing. Existing repositories and settings stay in place.
 
-## Known limits
+Known limits
 
-- Edit on one Mac at a time. There is no database merge.
-- The path check is as current as the XML export. It confirms that files exist, not that they play. RB Sync never rewrites database paths.
-- Google Drive, OneDrive and rclone are beta. Cloud files are not end-to-end encrypted by RB Sync.
+- Edit on one Mac at a time.
+- Music must have the same folder path on both Macs. RB Sync never rewrites database paths.
+- The path check confirms that files exist, not that they play.
+- Google Drive, OneDrive and rclone are beta. RB Sync does not encrypt files on the SSD, the NAS or in the cloud.
 - Pull needs local APFS folders. A whole volume cannot be a destination.
 - History and local backups are never deleted automatically.
 
-## Not yet verified on hardware
+Tested so far
 
-Two separate Macs, physical SSDs including exFAT, real SMB interruptions, incremental USB updates in rekordbox Sync Manager, Intel, macOS 12 and 13, and live cloud accounts. Supported DJ versions are undecided until those tests are done.
+- Automated tests with synthetic data, including real exFAT and APFS disk images.
+- One transfer of a real library between two Macs over an exFAT SSD.
+
+Not tested yet
+
+- Intel Macs, macOS 12 and 13, real NAS interruptions, live cloud accounts and incremental USB updates in rekordbox Sync Manager.

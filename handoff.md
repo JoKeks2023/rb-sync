@@ -44,7 +44,7 @@ SSD behavior is described under [transfer controls](README.md#transfer-controls)
 
 ### Build the release candidate
 
-**Current package**, built 2026-12-23 from `0081633`: `../RB-Sync-Installer-1.0.0-build8.zip`, SHA-256 `ede33dfab755f9b1130f5e807c3b4808914a55a5862b0109fc52512961f32c8c`. 1.0.0 (8), universal, minimum macOS 12, no entitlements, signed like the previous one, not notarized. A byte search finds no user name or home path. The Release rb-sync published, verified and pulled tracks with invisible and special characters over an exFAT image on arm64 and under Rosetta. The package has not been installed or opened yet.
+**Current package**, built 2026-12-23 from `0081633`: `../RB-Sync-Installer-1.0.0-build8.zip`, SHA-256 `ede33dfab755f9b1130f5e807c3b4808914a55a5862b0109fc52512961f32c8c`. 1.0.0 (8), universal, minimum macOS 12, no entitlements, signed like the previous one, not notarized. A byte search finds no user name or home path. The Release rb-sync published, verified and pulled tracks with invisible and special characters over an exFAT image on arm64 and under Rosetta. The owner installed it on two Macs on 2026-12-23, published about 155 GB to a physical exFAT SSD, verified it and imported it on the second Mac. See [V1.md](V1.md).
 
 **Do not distribute (7) or older.** Their debug symbols contain local build paths with the user name. The earlier note about no personal paths was wrong: plain `strings -a` skips the symbol table on macOS. Search the raw bytes with `LC_ALL=C grep -aci` instead. Release now links with `-Wl,-S`.
 
@@ -58,6 +58,13 @@ To repeat it:
 4. Launch the packaged app only in an isolated profile. Installing it needs a separate approval.
 
 The previous private archive is `../RB-Sync-Installer-0.2.4.zip`. SHA-256 `6a290f4455d1a302265c1f0528133024aeb3fcd69e0f81d61ebe18dea3b1e933`. Apple Development signed, not notarized. Public distribution needs Developer ID signing and notarization. A Developer ID Application certificate is now in the keychain of the M5 Mac but has not been used for RB Sync.
+
+### Prepared for publication, not published
+
+- [RELEASE-NOTES.md](RELEASE-NOTES.md) is the release text. Suggested form: a GitHub prerelease, because Intel, macOS 12 and 13 and NAS interruptions are untested.
+- The website update is on local branch `codex/website-1.0`, based on `codex/rb-sync-website`, in the linked worktree `.build/website-1.0`. The live site is served from `gh-pages`, built with `npm run build:pages`. The download list comes from GitHub releases.
+- A pull request text for main is in the ignored local file `.build/pr-1.0.0.md` inside the app worktree.
+- Order: merge to main, build with Developer ID, notarize, check for private data, tag, release, then deploy the website. Notarization uploads the app to Apple. Every step needs the owner's approval.
 
 ## Code map and remaining v1 work
 
