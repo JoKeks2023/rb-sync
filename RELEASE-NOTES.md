@@ -9,6 +9,8 @@
 - **Status** reports a different absolute media path on another Mac, an existing publication lock and retained local backups.
 - **Safer commits.** Data is flushed to disk before each commit point. Damaged index or state files stop the app instead of being replaced.
 - **exFAT publication.** Finalization no longer depends on a rename call that exFAT rejects.
+- **File names on exFAT.** Names with special or invisible characters are no longer rejected. They are stored unchanged.
+- **All problems at once.** Unreadable files, links and unusable names are listed together before anything is copied.
 - **Less copying.** Unchanged tracks are cloned between local APFS folders.
 - Finder's `.DS_Store` files no longer cause conflicts. A pending automatic publication survives an app restart.
 

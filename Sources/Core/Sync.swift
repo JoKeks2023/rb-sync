@@ -7,9 +7,12 @@ public let fm = FileManager.default
 public struct Failure: Error {
     public let message: String
     public let code: Int32
-    init(_ message: String, _ code: Int32 = 1) {
+    // Every affected file, if a check before the transfer found any.
+    public let problems: [FileProblem]
+    init(_ message: String, _ code: Int32 = 1, problems: [FileProblem] = []) {
         self.message = message
         self.code = code
+        self.problems = problems
     }
 }
 extension URL {
@@ -948,12 +951,25 @@ public struct Sync {
         // Only a launch at the same HEAD can use cached local checksums.
         // Never allow cache hits to authorize publication, recovery or a swap.
         let launch = args == ["launch"]
-        if launch, device.base == current, let snapshot = published {
+        let publishes = args == ["push"] || args == ["automatic"] || (args == ["sync"] && device.base == current)
+        func inventory() throws {
+            if publishes && destinationLayout.exFAT { context.begin(target + " · checking file names", repo) }
+            try (meter ?? TransferMeter(sink: { _ in })).inventory(roots, control: control,
+                destination: publishes && destinationLayout.exFAT ? repo : nil)
+        }
+        let quick = launch && device.base == current ? published : nil
+        if let snapshot = quick {
             meter?.begin("Quick Sync · checking local files", tree: snapshot.files)
         } else {
-            try meter?.inventory(roots, control: control)
+            try inventory()
         }
-        let original = try combined(roots, quick: launch && device.base == current ? published : nil)
+        let original: Tree?
+        do { original = try combined(roots, quick: quick) }
+        catch {
+            // The quick pass stops at the first unreadable file. List them all.
+            if quick != nil, (error as? Failure)?.code != 9 { try inventory() }
+            throw error
+        }
         func startCopy(_ command: [String], _ snapshot: Snapshot, _ token: UUID) throws {
             guard let volume = ssdVolume else { return }
             try control?.poll()
@@ -1046,7 +1062,6 @@ public struct Sync {
                 }
             }
             if !changed { report("Up to date"); return }
-            if destinationLayout.exFAT { try ExternalSSD.validateNames(files) }
             let id = paused?.snapshot ?? UUID()
             let token = paused?.token ?? UUID()
             var dir = copier == nil ? folder(id) : repo.child(".RB-Partial-" + id.uuidString)

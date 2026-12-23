@@ -1515,20 +1515,63 @@ extension SyncTests {
         }
     }
 
-    func testExFATNameAndCaseChecksBeforeUpload() throws {
-        let file = Entry(mode: 420, size: 12, hash: "test")
-        for key in ["a?", "a.", "a ", "a*", "a:", String(repeating: "a", count: 256)] {
-            XCTAssertThrowsError(try ExternalSSD.validateNames(["/" + key: file]))
-        }
-        XCTAssertThrowsError(try ExternalSSD.validateNames(["/Song": file, "/song": file]))
-        XCTAssertNoThrow(try ExternalSSD.validateNames(["/Música/音楽.wav": file]))
-        try fixture { gig, _ in
-            var a = gig
+    // Up to 1.0.0 (7) a list of characters rejected names that macOS stores on
+    // exFAT without trouble, for example a track with an invisible character.
+    func testUnusualNamesArePublishedUnchanged() throws {
+        try fixture { gig, studio in
+            var a = gig, b = studio
             a.layout = { _ in VolumeLayout(unit: 131072, exFAT: true) }
-            try Data([1]).write(to: a.media[0].child("invalid?.wav"))
+            b.layout = a.layout
+            let names = ["a\u{200B}b.mp3", "what?.mp3", "a: b.mp3", "end.", "space ", "Straße.mp3", "STRASSE2.mp3"]
+            for name in names { try Data(name.utf8).write(to: a.media[0].child(name)) }
             let ssd = try testDisk(gig)
-            XCTAssertThrowsError(try ssd.transfer(a, ["push"], folder: gig.repo))
-            XCTAssertFalse(ExternalSSD.interrupted(gig.state))
+            try ssd.transfer(a, ["push"], folder: gig.repo)
+            try ssd.transfer(b, ["pull"], folder: gig.repo)
+            for name in names { XCTAssertEqual(try Data(contentsOf: studio.media[0].child(name)), Data(name.utf8)) }
+            XCTAssertFalse(try fm.contentsOfDirectory(atPath: gig.repo.path).contains { $0.hasPrefix(".RB-Probe-") })
+        }
+    }
+
+    func testNamePreselection() {
+        XCTAssertEqual(Preflight.unusual(["Música 音楽.wav", "Song.mp3", "Other.mp3"]), [])
+        for name in ["a?", "a.", "a ", "a\u{200B}", "a\u{F025}", String(repeating: "a", count: 230)] {
+            XCTAssertEqual(Preflight.unusual([name, "b"]), [name])
+        }
+        XCTAssertEqual(Preflight.unusual(["Straße", "STRASSE", "b"]).count, 2)
+        XCTAssertEqual(visibleName("a\u{200B}b.mp3"), "a⟨U+200B⟩b.mp3")
+        XCTAssertEqual(visibleName("a "), "a⟨space⟩")
+    }
+
+    // The test volume is case-insensitive and limits names to 255 characters.
+    func testProbeReportsWhatTheVolumeCannotStore() throws {
+        try fixture { gig, _ in
+            let long = String(repeating: "a", count: 256)
+            let found = try Preflight.unstorable(["Song", "good?", "song", long], at: gig.repo)
+            XCTAssertEqual(found.map { $0.0 }, ["song", long])
+            XCTAssertThrowsError(try Preflight.unstorable(["x?"], at: gig.repo.child("missing")))
+        }
+    }
+
+    func testAllProblemsAreReportedBeforeAnythingIsCopied() throws {
+        try fixture { gig, _ in
+            let music = gig.media[0], old: UUID = try gig.repo.child("HEAD.json").read()
+            let locked = music.child("locked.wav"), closed = music.child("Closed")
+            try Data([1]).write(to: locked)
+            try closed.make()
+            try fm.createSymbolicLink(at: music.child("link.wav"), withDestinationURL: locked)
+            try fm.createSymbolicLink(at: gig.local.child("link.db"), withDestinationURL: locked)
+            try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+            try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: closed.path)
+            defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: closed.path) }
+            for command in ["push", "sync", "pull", "verify", "launch"] {
+                XCTAssertThrowsError(try gig.execute([command]), command) { error in
+                    let failure = error as? Failure
+                    XCTAssertEqual(Set(failure?.problems.map(\.name) ?? []), ["locked.wav", "Closed", "link.wav", "link.db"], command)
+                    XCTAssertTrue(failure?.message.contains("4 items") == true, failure?.message ?? "")
+                    XCTAssertFalse(TransferDiagnostics.event(command: command, phase: nil, error: error).contains("locked"))
+                }
+            }
+            XCTAssertEqual(try gig.repo.child("HEAD.json").read() as UUID, old)
         }
     }
 

@@ -118,3 +118,65 @@ struct PathReportView: View {
         .background(Graphite.canvas).preferredColorScheme(.dark)
     }
 }
+
+// Every item that stopped the last transfer. Shown on this Mac only.
+struct ProblemList: View {
+    let problems: [FileProblem]
+    let close: () -> Void
+
+    private var groups: [(reason: String, items: [FileProblem])] {
+        Dictionary(grouping: problems, by: \.reason)
+            .map { (reason: $0.key, items: $0.value.sorted { $0.url.path < $1.url.path }) }
+            .sorted { $0.items.count == $1.items.count ? $0.reason < $1.reason : $0.items.count > $1.items.count }
+    }
+
+    private func folder(_ problem: FileProblem) -> String {
+        (problem.url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
+    }
+
+    private func copyList() {
+        let text = groups.map { group in
+            ([group.reason] + group.items.map { folder($0) + "/" + $0.name }).joined(separator: "\n")
+        }.joined(separator: "\n\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Items that cannot be synced").font(.headline)
+            Text("\(problems.count) found. No files were transferred. Fix these and run the same action again.")
+                .foregroundColor(Graphite.muted)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(groups, id: \.reason) { group in
+                        Section(header: Text("\(group.items.count) · " + group.reason)
+                            .fontWeight(.medium).foregroundColor(Graphite.amber).fixedSize(horizontal: false, vertical: true)) {
+                            ForEach(group.items, id: \.url) { item in
+                                HStack(alignment: .top) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(item.name).textSelection(.enabled)
+                                        Text(folder(item)).foregroundColor(Graphite.muted).textSelection(.enabled)
+                                    }.font(.system(size: 11, design: .monospaced)).fixedSize(horizontal: false, vertical: true)
+                                    Spacer()
+                                    Button { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
+                                        label: { Image(systemName: "magnifyingglass") }
+                                        .buttonStyle(.plain).help("Show in Finder").accessibilityLabel("Show \(item.name) in Finder")
+                                }
+                            }
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(9)
+            }
+            .frame(minHeight: 120, maxHeight: 330).background(Graphite.panel).border(Graphite.line)
+            HStack {
+                Button("Copy List") { copyList() }
+                Spacer()
+                Button("Done") { close() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .font(.system(size: 12)).buttonStyle(UtilityButton()).controlSize(.small)
+        .foregroundColor(Graphite.text).padding(16).frame(width: 490)
+        .background(Graphite.canvas).preferredColorScheme(.dark)
+    }
+}

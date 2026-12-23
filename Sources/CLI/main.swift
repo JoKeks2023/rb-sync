@@ -45,6 +45,9 @@ do {
              traktor4: env["RB_TRAKTOR4"].map { URL(fileURLWithPath: $0) }).execute(args)
 } catch let error as Failure {
     print(error.message)
+    for problem in error.problems {
+        print(problem.url.deletingLastPathComponent().path + "/" + problem.name + " · " + problem.reason)
+    }
     exit(error.code)
 } catch {
     print(error.localizedDescription, "Sync incomplete. Check the mount and library before opening rekordbox.")

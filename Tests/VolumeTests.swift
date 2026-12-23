@@ -117,6 +117,43 @@ extension SyncTests {
         }
     }
 
+    func testRealExFATKeepsUnusualNames() throws {
+        try temporary { root in
+            let image = try DiskImage("ExFAT", megabytes: 200, below: root)
+            let (disk, folder) = try repository(on: image)
+            let a = try device(root, "A", disk: disk, create: true)
+            let b = try device(root, "B", disk: disk, create: false)
+            let names = ["one & two\u{200B} - 2A.mp3", "q?*:<>|\"\\.mp3", "end.", "space ", "line\n.mp3", "tab\u{1}.mp3",
+                         "Straße.mp3", "STRASSE.mp3x", "b\u{FEFF}om.mp3", "é?.mp3"]
+            for name in names {
+                let url = a.media[0].child(name)
+                try Data(name.utf8).write(to: url)
+                setAttribute(url)
+            }
+            try a.media[0].child("AC: DC?").make()
+            try Data([7]).write(to: a.media[0].child("AC: DC?").child("Who?.mp3"))
+            let expected = try a.scan(a.media[0])
+            try disk.transfer(a, ["push"], folder: folder)
+            try disk.transfer(a, ["verify"], folder: folder)
+            try image.detach()
+            try image.attach()
+            try disk.transfer(b, ["pull"], folder: folder)
+            try disk.transfer(b, ["verify"], folder: folder)
+            XCTAssertEqual(try b.scan(b.media[0]), expected)
+            XCTAssertFalse(try fm.contentsOfDirectory(atPath: folder.path).contains { $0.hasPrefix(".RB-Probe-") })
+
+            // A private-use character that macOS itself maps to "?" on exFAT.
+            let refused = a.media[0].child("p\u{F025}.mp3")
+            try Data([1]).write(to: refused)
+            try fm.createSymbolicLink(at: a.media[0].child("link"), withDestinationURL: refused)
+            try Data([1]).write(to: a.media[0].child("\u{FEFF}bom.mp3"))
+            XCTAssertThrowsError(try disk.transfer(a, ["push"], folder: folder)) { error in
+                XCTAssertEqual(Set((error as? Failure)?.problems.map(\.name) ?? []), ["p⟨U+F025⟩.mp3", "link", "⟨U+FEFF⟩bom.mp3"])
+            }
+            XCTAssertEqual(try Preflight.unstorable(["Song", "song", "Straße", "STRASSE"], at: folder).map { $0.0 }, ["song"])
+        }
+    }
+
     func testRealDiskFullKeepsHeadAndResumes() throws {
         for kind in ["ExFAT", "APFS"] {
             try temporary { root in

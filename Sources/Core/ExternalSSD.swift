@@ -270,23 +270,6 @@ extension ExternalSSD {
         return token == job.token
     }
 
-    static func validateNames(_ files: Tree) throws {
-        let invalid = CharacterSet(charactersIn: "\"*/:<>?\\|").union(.controlCharacters)
-        var seen = Set<String>()
-        for key in files.keys {
-            let name = key.split(separator: "/").last.map(String.init) ?? ""
-            if !name.isEmpty {
-                guard name.utf16.count <= 255, !name.hasSuffix(" "), !name.hasSuffix("."),
-                      name.rangeOfCharacter(from: invalid) == nil else {
-                    throw Failure("Incompatible exFAT name: " + name + ". Check the source or use APFS.")
-                }
-            }
-            guard seen.insert(key.precomposedStringWithCanonicalMapping.uppercased()).inserted else {
-                throw Failure("Two paths would collide on exFAT. Check spelling and case or use a case-sensitive destination.")
-            }
-        }
-    }
-
     // Staging from a different Mac may still be active. Report only, never delete.
     static func otherPartials(_ folder: URL, excluding active: UUID?) throws -> Int {
         let prefix = ".RB-Partial-"

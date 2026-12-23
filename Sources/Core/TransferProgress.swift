@@ -42,23 +42,15 @@ final class TransferMeter {
         emit(force: true)
     }
 
-    func inventory(_ roots: [URL], control: TransferControl? = nil) throws {
+    func inventory(_ roots: [URL], control: TransferControl? = nil, destination: URL? = nil) throws {
         begin("Counting local files")
-        func walk(_ url: URL) throws {
-            try control?.poll()
-            var info = stat()
-            guard lstat(url.path, &info) == 0 else { throw Failure("Cannot inspect a local entry.") }
-            switch info.st_mode & S_IFMT {
-            case S_IFDIR:
-                for name in try fm.contentsOfDirectory(atPath: url.path) where !isFinderMetadata(name) { try walk(url.child(name)) }
-            case S_IFREG:
-                files += 1
-                bytes += UInt64(info.st_size)
-                emit()
-            default: throw Failure("Unsupported file or link: " + url.lastPathComponent)
-            }
-        }
-        for root in roots where try root.exists() { try walk(root) }
+        var check = Preflight(destination: destination, poll: { try control?.poll() }, found: { size in
+            self.files += 1
+            self.bytes += size
+            self.emit()
+        })
+        for root in roots where try root.exists() { try check.visit(root) }
+        try check.finish()
         count = files
         total = bytes
         bytes = 0

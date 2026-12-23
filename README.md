@@ -66,7 +66,8 @@ RB Sync matches the disk by volume UUID, relative path and repository ID. **Prev
 - RB Sync requests protection against idle system sleep while syncing. Closing the lid, forced sleep, device removal and power loss can still interrupt a transfer. After 90 seconds without progress the app warns you. A blocked system call may take time to return.
 - **Status** reports other SSD partial uploads and known local staging folders from forgotten downloads. Another Mac may still need them. There is no automatic deletion.
 - Under the storage menu, **Local diagnostics…** shows up to 64 events with UTC timestamps, operation and phase categories and error codes. **Clear log** removes them. No raw error messages, paths, filenames or device identifiers are logged.
-- Before publishing to exFAT, RB Sync checks for incompatible names and case collisions. While copying, it rechecks the drive identity and remaining space. Keep an independent backup and use a disposable setup for first tests.
+- Before the first checksum, RB Sync looks for everything that would stop the transfer: unreadable files, symbolic links and, when publishing to exFAT, names the disk cannot store. It lists all of them at once under **Show All…**. RB Sync never renames your files, because rekordbox and Traktor would lose them.
+- macOS stores nearly every file name on exFAT, including characters Windows forbids and invisible ones. RB Sync tests unusual names with empty files in a temporary folder on the disk and removes that folder again. While copying, it rechecks the drive identity and remaining space. Keep an independent backup and use a disposable setup for first tests.
 
 ### If space runs out
 

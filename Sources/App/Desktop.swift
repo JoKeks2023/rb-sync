@@ -484,6 +484,9 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     // MARK: Music paths
 
     @Published var showPaths = false
+    // Items that stopped the last transfer. Kept in memory only.
+    @Published var problems = [FileProblem]()
+    @Published var showProblems = false
     @Published var pathReports = [TrackReport]()
     @Published var exportPath = Profile.defaults.string(forKey: "rekordboxXML") ?? ""
     var exportFile: URL? {
@@ -912,6 +915,7 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
     private func execute(_ command: String, id: String?, opening: Opening?, offline: UUID? = nil) {
         busy = true
         message = "Checking setup…"
+        problems = []
         history = []
         let provider: StorageProvider
         if let device = ssd { provider = device }
@@ -1003,7 +1007,10 @@ final class Desktop: NSObject, NSApplicationDelegate, ObservableObject {
                     }
                     self.message = (error as? Failure)?.message ?? error.localizedDescription
                     self.failed = (error as? Failure)?.code != 9
+                    self.problems = (error as? Failure)?.problems ?? []
                     self.busy = false
+                    // A background run only leaves the button, it opens nothing.
+                    if !self.problems.isEmpty, command != "automatic", command != "onMount", self.window?.isVisible == true { self.showProblems = true }
                     if command == "automatic" {
                         self.item.button?.toolTip = self.message
                         self.show()
@@ -1471,6 +1478,10 @@ struct Dashboard: View {
                         else { Image(systemName: model.failed ? "exclamationmark.triangle.fill" : "info.circle").foregroundColor(Graphite.amber) }
                         Text(model.message).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled).help(model.message)
+                        if !model.busy, !model.problems.isEmpty {
+                            Spacer()
+                            Button("Show All (\(model.problems.count))…") { model.showProblems = true }
+                        }
                     }
                     .padding(.horizontal, 10).padding(.vertical, 6)
                     .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
@@ -1484,5 +1495,6 @@ struct Dashboard: View {
         .frame(minWidth: 510, idealWidth: 540, minHeight: 400, idealHeight: 434)
         .sheet(isPresented: $model.showRemoteSetup) { RemoteSetup(model: model) }
         .background(EmptyView().sheet(isPresented: $model.showPaths) { PathReportView(model: model) })
+        .background(EmptyView().sheet(isPresented: $model.showProblems) { ProblemList(problems: model.problems) { model.showProblems = false } })
     }
 }

@@ -20,6 +20,10 @@ The other Mac ran **0.2.1**, selected **Sync** with an exFAT SSD, saw a disk-ful
 - The 0.2.3 (5) source adds VolumeLayout, phase-specific WriteContext diagnostics and tests in SyncTests.swift. The allocation unit is measured separately for each destination. A resumed copy credits allocated blocks. Review [space accounting](ARCHITECTURE.md#recovery) and check the test status below before handing out a build.
 - Compare estimates with actual disk usage on disposable exFAT and APFS volumes, including many small files, metadata and partial copies. Do not induce a disk-full condition on a working volume. Do not assume the 0.2.1 root cause is known.
 
+### exFAT names, fixed in 1.0.0 (8)
+
+The owner installed 1.0.0 (7) and Publish to an exFAT SSD stopped with **Incompatible exFAT name** for a track whose visible name is harmless. The old check used CharacterSet.controlCharacters, which includes invisible format characters such as U+200B, and also refused characters only Windows forbids. The exact character in that file is unknown. macOS keeps all of these on exFAT. Real limits found on an image: private-use characters U+F0xx are changed, and names equal except for case collide. A leading U+FEFF is lost when macOS lists a folder, on any volume. [Preflight.swift](Sources/Core/Preflight.swift) now asks the volume and reports every problem at once. Do not rename user files automatically, DJ databases refer to them by path.
+
 ### exFAT finding
 
 Separate from the 0.2.1 space error: on a synthetic exFAT image, exclusive rename and atomic swap returned ENOTSUP. Versions 0.2.2 to 0.2.4 finalize an SSD publication with an exclusive rename, so publishing to exFAT should fail after the full copy. This follows from the system call result and was not reproduced with the app. 1.0.0 (7) falls back to an ordinary rename after checking that the target is absent. The fallback passed simulated tests and a round trip on a real exFAT image, not yet a physical SSD. The 0.2.1 error remains unexplained.
@@ -34,7 +38,7 @@ The owner approved small temporary disk images for the tests on 2026-12-22. Six 
 
 Running the shared scheme uses the isolated profile `RB_SYNC_PROFILE=Development`. Keep that variable. Without it a development build opens the owner's real preferences and could sync real libraries. Set synthetic paths in the profile and point `app-rekordbox` to a stand-in app whose name contains rekordbox.
 
-**Last run:** 95 tests, 94 passed, 0 failed, 1 skipped, disk images enabled, Xcode MCP, 1.0.0 (7). The tests exercise the core directly. The app was also run with synthetic data, see [V1.md](V1.md). Not exercised by hand: **Open Anyway**, the suppression box, expanded categories, offline launch and the RB and T3 launchers. Background clicks do not reach sheets while the window is on another Space, so this needs the owner or a free screen. Hardware disconnects, GUI mount notifications, power loss and physical exFAT disks remain unverified.
+**Last run:** 99 tests, 98 passed, 0 failed, 1 skipped, disk images enabled, Xcode MCP, 1.0.0 (8). The tests exercise the core directly. The app was also run with synthetic data, see [V1.md](V1.md). Not exercised by hand: **Open Anyway**, the suppression box, expanded categories, offline launch and the RB and T3 launchers. Background clicks do not reach sheets while the window is on another Space, so this needs the owner or a free screen. Hardware disconnects, GUI mount notifications, power loss and physical exFAT disks remain unverified.
 
 SSD behavior is described under [transfer controls](README.md#transfer-controls) and [SSD recovery](ARCHITECTURE.md#ssd-copy-recovery). The app deliberately leaves partial files alone. After journal recovery use Status and explicitly resume if offered.
 

@@ -26,6 +26,8 @@ Unchanged files are cloned between local APFS folders and still checked by SHA-2
 
 Finalization uses an exclusive rename. exFAT rejects that call with ENOTSUP. In that case the client checks that the destination is absent and uses an ordinary rename while holding the publication lock. Other clients must respect that lock.
 
+Preflight.swift walks all local roots before hashing and collects every problem in Failure.problems. For a publish to exFAT it preselects unusual or possibly colliding names per folder and creates empty files with them in .RB-Probe-UUID on the volume. Only names the volume rejects, merges or changes are reported. Names and paths are shown locally and never logged.
+
 Before copying, Pull and Restore check that every destination can be swapped atomically. An unreadable HEAD.json or state.json stops with exit code 6 and is never overwritten.
 
 ## Music path check
