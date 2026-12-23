@@ -70,6 +70,9 @@ const docs = repo + '/blob/main/'
             <li>Dock-Symbole auswählen und <strong>Installieren</strong> klicken. RB Sync und die drei Launcher landen in <code>~/Applications/RB Sync</code>. Administratorrechte sind nicht nötig.</li>
           </ol>
           <p>Vor dem nächsten Publish beide Macs aktualisieren. Einstellungen und vorhandene Versionen bleiben erhalten.</p>
+          <h4>Oder mit Homebrew</h4>
+          <pre><code>{'brew tap JoKeks2023/rb-sync\nbrew trust --cask jokeks2023/rb-sync/rb-sync\nbrew install --cask rb-sync'}</code></pre>
+          <p>Homebrew installiert nach <code>/Applications/RB Sync</code>. Pro Mac nur einen der beiden Wege nutzen. Beim Wechsel den anderen Ordner <code>RB Sync</code> in den Papierkorb legen. Einstellungen bleiben erhalten.</p>
         </div>
         <h2>Entwicklungsstand</h2>
         <div class="content">
