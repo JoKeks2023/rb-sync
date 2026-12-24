@@ -31,3 +31,20 @@ Set `RB_MEDIA` to a colon-separated list of absolute folder paths before the fir
 ## Traktor
 
 Optionally export `RB_TRAKTOR3` and/or `RB_TRAKTOR4` with absolute paths to separate Traktor root directories. Keep RB_LIBRARY configured for rekordbox. Close both applications. Use a single RB_MEDIA list for all profiles. Select existing collection roots on the publishing Mac and empty destinations on the receiving Mac. Use push to add a version to an existing setup. Never share a root between versions.
+
+## Read the rekordbox library (prototype)
+
+`Scripts/rekordbox_read.py` reads the encrypted rekordbox 6/7 database without a manual XML export. It is separate from the app and tested with synthetic data only.
+
+```sh
+python3 -m venv .build/reader
+.build/reader/bin/pip install pyrekordbox
+.build/reader/bin/python Scripts/rekordbox_read.py ~/Library/Pioneer/rekordbox
+.build/reader/bin/python Scripts/rekordbox_read.py ~/Library/Pioneer/rekordbox --xml /Volumes/DJ/Tracks/rekordbox.xml
+```
+
+The first run lists the folders your tracks live in, ready to select as shared media folders. With `--xml` it also writes tracks, playlists, cues, loops and beatgrids as a rekordbox XML. Saved as `rekordbox.xml` at the top of a synced media folder, it also feeds the music path check. Load the same file into djay Pro.
+
+Close rekordbox first. The script works on a temporary copy of the database and never writes to the library. An existing XML is only replaced if this script created it. Smart playlists and streaming tracks are left out and counted. The database key is not in this repository. It comes from the installed pyrekordbox package or from `RB_DB_KEY`.
+
+Run the test with `.build/reader/bin/python Scripts/rekordbox_read_test.py`.
